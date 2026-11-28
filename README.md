@@ -1,0 +1,81 @@
+# 跨谱面剪贴板（Cross Chart Clipboard）
+
+RPEN（Re:PhiEdit Next）模组 · API 1 · 版本 **1.0.0**
+
+模组作用：在多个谱面 / 多个编辑器实例之间搬运**音符、判定线事件、噪域与全局事件**。打开总开关即接管 `Ctrl+C` / `Ctrl+V`，提供默认、同步、噪域、整线、整谱、自定义六种复制模式，支持历史传入、噪域层随行与新手教程；关闭总开关即完全还原原生复制粘贴。
+
+完整功能说明见 [**cross-chart-clipboard/README.zh-CN.md**](cross-chart-clipboard/README.zh-CN.md)。
+
+作者：AWolfLUTS，并使用 DeepSeek 进行编程实现。
+
+## 下载
+
+直接下载最新打包文件（从 `dist/` 读取）：
+
+- [**跨谱面剪贴板-Cross-Chart-Clipboard-v1.0.0.rpenmod**（推荐）](dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.0.0.rpenmod)
+- [跨谱面剪贴板-Cross-Chart-Clipboard-v1.0.0.zip](dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.0.0.zip)
+
+也可在 GitHub 的 **Releases** 页面下载带版本号的附件。
+
+## 目录结构
+
+```
+Cross-project-copying/
+├─ cross-chart-clipboard/       # 模组源码（入口 main.mjs，清单 mod.json）
+│  ├─ mod.json
+│  ├─ main.mjs
+│  ├─ state.mjs
+│  ├─ payload.mjs
+│  ├─ capture.mjs
+│  ├─ paste.mjs
+│  ├─ preview.mjs
+│  ├─ navigate.mjs
+│  ├─ panel.mjs
+│  ├─ dialogs.mjs
+│  ├─ tutorial.mjs
+│  ├─ dom.mjs
+│  ├─ events.mjs
+│  ├─ beat.mjs
+│  ├─ transport.mjs
+│  ├─ style.css
+│  ├─ icons/icon.svg
+│  └─ README.zh-CN.md
+├─ dist/                        # 模组本体
+│  ├─ 跨谱面剪贴板-Cross-Chart-Clipboard-v1.0.0.rpenmod
+│  └─ 跨谱面剪贴板-Cross-Chart-Clipboard-v1.0.0.zip
+├─ scripts/build.py             # 自动打包脚本（读取 VERSION 并同步版本）
+├─ docs/protocol/               # RPEN 官方模组协议文档（开发参考资料）
+├─ README.md                    # 本文件
+├─ CHANGELOG.md                 # 更新日志
+├─ LICENSE                      # 许可证
+└─ .gitignore
+```
+
+## 安装 / 使用
+
+1. 编辑器「模组 → 导入模组包」，在下载的项目目录中找到 `dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.0.0.rpenmod`（或 `.zip`），选择并导入。
+2. 勾选风险确认后需**手动启用**。
+3. 「谱面工具 → 编辑模式」会出现「跨谱剪贴板」按钮，点击打开设置面板。
+4. 打开总开关后自动接管 `Ctrl+C` / `Ctrl+V`；面板快捷键默认 `\`（顿号键），可在面板内点击快捷键徽标修改。
+
+## 从源码打包
+
+运行 `python scripts/build.py` 即可，会在 `dist/` 生成 `中文-英文-v版本号.rpenmod` 与同名 `.zip`（根目录包含 `mod.json`）。版本号只改根目录 `VERSION`，构建时会自动同步到 `mod.json` 与两份 README。
+
+也可以手动把 `cross-chart-clipboard/` 目录内容打包为 zip（**根目录必须直接包含 `mod.json`**），扩展名可用 `.rpenmod` 或 `.zip`。
+
+## 更新日志
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可证
+
+本项目采用 **PolyForm Noncommercial 1.0.0**（非商业许可）：
+
+* 允许：任何**非商业**用途的复制、修改、分发（个人、学习、研究、教学、公益机构等）；
+* 禁止：任何**商业用途**（售卖、付费分发、商业整合等）；
+* 不要求署名。
+
+完整条款见 [LICENSE](LICENSE)。
+
+> 说明：`docs/protocol/` 中为 RPEN / Re:PhiEdit Next 的官方模组协议文档，版权归原作者，仅作开发参考。

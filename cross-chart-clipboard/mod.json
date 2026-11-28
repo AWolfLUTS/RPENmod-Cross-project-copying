@@ -1,0 +1,36 @@
+{
+  "protocol": "rpen-mod",
+  "api": 1,
+  "id": "cross-chart-clipboard",
+  "name": {
+    "zh-CN": "跨谱面剪贴板",
+    "en-US": "Cross Chart Clipboard"
+  },
+  "version": "1.0.0",
+  "author": "",
+  "description": {
+    "zh-CN": "在多个谱面 / 编辑器实例之间搬运音符、判定线事件、噪域与全局事件。打开总开关即接管 Ctrl+C / Ctrl+V。六种模式：默认（选什么复制什么）、同步（单线内音符⇄事件）、噪域（完整/初始/仅事件）、整线（属性+多层事件+音符，替换或新建）、整谱（区间全量覆盖）、自定义（逐线逐层勾选覆盖）。整线/整谱/自定义为单次使用；整谱/自定义不支持本谱面内复制。含噪域层随行、历史传入（20 条，四行+预览/定位/粘贴/删除）、关于/诊断分栏与新手教程。入口在「谱面工具 → 编辑模式 → 跨谱剪贴板」。",
+    "en-US": "Move notes, judgement-line events, noise areas and global events between charts or instances. The master switch takes over Ctrl+C / Ctrl+V. Six modes: default (copy the selection), sync (notes ⇄ events on one line), noise (full/basic/events), line (properties + layers + notes; replace/create), chart (whole-range overwrite), custom (per-line/per-layer picks). Line/chart/custom are single-use; chart/custom reject same-chart copy. Includes noise-layer carrying, history (20 entries, four lines + preview/locate/paste/delete), about/diagnostics sections and a first-run tutorial. Entry: chart tools → edit modes."
+  },
+  "entry": "main.mjs",
+  "settings": {
+    "toggle-key": {
+      "type": "shortcut",
+      "label": {
+        "zh-CN": "启用/停用 快捷键",
+        "en-US": "Enable/Disable shortcut"
+      },
+      "default": "F7"
+    },
+    "panel-key": {
+      "type": "shortcut",
+      "label": {
+        "zh-CN": "打开跨谱面板 快捷键",
+        "en-US": "Open cross-chart panel shortcut"
+      },
+      "default": "BACKSLASH"
+    }
+  },
+  "dependencies": [],
+  "conflicts": []
+}

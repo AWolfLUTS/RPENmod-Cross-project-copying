@@ -1,0 +1,633 @@
+// Mode-aware paste for the six copy modes.
+//   default/sync/noise — append at the pointer beat (native projection)
+//   line               — replace / create one judgement line (absolute timestamps)
+//   chart              — clear + overwrite a beat range (absolute timestamps)
+//   custom             — clear + overwrite only the picked per-line content
+import { fromNumber, safeBeatValue, shiftItem, shiftNoiseArea } from './beat.mjs';
+import { DEFAULT_NOISE_LAYER, EVENT_TYPES, NOISE_TRACKS } from './payload.mjs';
+import { eventListOf } from './events.mjs';
+import { hoveredLine, pointerBeat } from './navigate.mjs';
+
+function overlay(start, end, low, high) {
+  return Number.isFinite(start) && Number.isFinite(end) && end >= low && start <= high;
+}
+
+function lineOrderPositions(order) {
+  const positions = new Map();
+  if (Array.isArray(order)) order.forEach((line, index) => positions.set(line, index));
+  return positions;
+}
+
+function offsetMapper(lineCount, sourceOrder, targetOrder, offset) {
+  const positions = lineOrderPositions(sourceOrder);
+  return source => {
+    const position = positions.get(source);
+    if (position !== undefined && targetOrder?.length) {
+      return targetOrder[((position + offset) % targetOrder.length + targetOrder.length) % targetOrder.length];
+    }
+    return lineCount ? ((source + offset) % lineCount + lineCount) % lineCount : source + offset;
+  };
+}
+
+function computeMapping(api, session, payload) {
+  const chart = session.chart;
+  const lineCount = chart.judgeLineList?.length ?? 0;
+  const notes = payload.notes ?? [];
+  const events = payload.events ?? [];
+  const noiseEditor = api.editor.noiseEditor;
+  const targetBeat = noiseEditor?.active && Number.isFinite(noiseEditor.cursor?.beat)
+    ? noiseEditor.cursor.beat
+    : pointerBeat(api.editor.timeline);
+  const earliest = Number.isFinite(payload.anchorBeat) ? payload.anchorBeat : 0;
+  const delta = targetBeat - earliest;
+  const noteLines = notes.map(entry => (Number.isInteger(entry.line) ? entry.line : session.lineIndex));
+  const eventLines = events.map(entry => (Number.isInteger(entry.line) ? entry.line : session.lineIndex));
+  const sourceLines = [...noteLines, ...eventLines];
+  const target = hoveredLine(api.editor.timeline, session, lineCount);
+  const targetOrder = session.multiLineActive ? session.multiLineIndices : null;
+  const sourceOrder = Array.isArray(payload.lineOrder) && payload.lineOrder.length ? payload.lineOrder : targetOrder;
+  const positions = lineOrderPositions(sourceOrder);
+  const ordered = Boolean(targetOrder?.includes(target))
+    && (sourceLines.length === 0 || sourceLines.every(line => positions.has(line)));
+  let sourceAnchor = session.lineIndex ?? 0;
+  if (sourceLines.length) {
+    sourceAnchor = sourceLines.reduce((first, line) => {
+      if (ordered) return positions.get(line) < positions.get(first) ? line : first;
+      return line < first ? line : first;
+    });
+  }
+  const shift = ordered ? targetOrder.indexOf(target) - positions.get(sourceAnchor) : target - sourceAnchor;
+  const mapLine = offsetMapper(lineCount, ordered ? sourceOrder : null, ordered ? targetOrder : null, shift);
+  return { chart, lineCount, targetBeat, delta, target, mapLine, noteLines, eventLines };
+}
+
+// ── noise layers ────────────────────────────────────────────────────────
+function ensureNoiseLayers(chart, areas, definitions) {
+  if (!Array.isArray(areas) || !areas.length) return chart;
+  const layers = chart.noiseAreaLayers?.length
+    ? chart.noiseAreaLayers.map(layer => ({ ...layer }))
+    : [{ id: DEFAULT_NOISE_LAYER, name: 'Default', skin: '', parameters: {} }];
+  const byId = new Map(layers.map(layer => [layer.id, layer]));
+  const byName = new Map(layers.map(layer => [layer.name, layer]));
+  const mapping = new Map();
+  let changed = false;
+  for (const area of areas) {
+    const sourceId = area.layerId ?? DEFAULT_NOISE_LAYER;
+    if (mapping.has(sourceId)) continue;
+    if (byId.has(sourceId)) { mapping.set(sourceId, sourceId); continue; }
+    const definition = definitions?.[sourceId];
+    const name = definition?.name ?? sourceId;
+    const sameName = byName.get(name);
+    if (sameName) { mapping.set(sourceId, sameName.id); continue; }
+    const id = 'cross-' + Date.now().toString(36) + '-' + layers.length;
+    const layer = { ...structuredClone(definition ?? { id: sourceId, name }), id };
+    layers.push(layer);
+    byId.set(id, layer);
+    byName.set(name, layer);
+    mapping.set(sourceId, id);
+    changed = true;
+  }
+  for (const area of areas) {
+    const target = mapping.get(area.layerId ?? DEFAULT_NOISE_LAYER);
+    if (target) area.layerId = target;
+  }
+  return changed ? { ...chart, noiseAreaLayers: layers } : chart;
+}
+
+// ── shared helpers ──────────────────────────────────────────────────────
+function createLineShell() {
+  return { Name: 'Line', Group: 0, Texture: 'line.png', bpmfactor: 1, father: -1, rotateWithFather: true, isCover: 1, zOrder: 0, anchor: [0.5, 0.5], isGif: false, eventLayers: [{}], extended: {}, notes: [], numOfNotes: 0 };
+}
+
+function countLineEvents(line) {
+  let count = 0;
+  for (const bucket of line?.eventLayers ?? []) {
+    for (const type of EVENT_TYPES) count += bucket?.[type]?.length ?? 0;
+  }
+  for (const list of Object.values(line?.extended ?? {})) if (Array.isArray(list)) count += list.length;
+  return count;
+}
+
+function applySelectionState(session, state) {
+  if (!state) return;
+  session.lineIndex = state.lineIndex;
+  session.eventLayer = state.eventLayer;
+  session.focus = state.focus;
+  session.selection = new Set(state.selection ?? []);
+  session.eventSelection = new Set(state.eventSelection ?? []);
+  session.multiLineSelection = new Map((state.multiLineSelection ?? []).map(([line, indices]) => [line, new Set(indices)]));
+  session.multiEventSelection = new Map((state.multiEventSelection ?? []).map(([line, keys]) => [line, new Set(keys)]));
+}
+
+function beforeSelectionOf(session) {
+  return typeof session.selectionState === 'function' ? session.selectionState() : null;
+}
+
+function doCommit(session, label, chart, beforeSelection) {
+  try { session.commit(label, chart, beforeSelection ?? undefined); }
+  catch (error) { applySelectionState(session, beforeSelection); throw error; }
+}
+
+// ── noise-event helpers ────────────────────────────────────────────────
+function noiseEventSpan(group) {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const type of NOISE_TRACKS) {
+    for (const event of group.events?.[type] ?? []) {
+      const start = safeBeatValue(event.startTime);
+      const end = safeBeatValue(event.endTime);
+      if (Number.isFinite(start)) low = Math.min(low, start);
+      if (Number.isFinite(end)) high = Math.max(high, end);
+    }
+  }
+  return Number.isFinite(low) ? [low, Number.isFinite(high) ? high : low] : null;
+}
+
+function createNoiseAreaShell(group, delta) {
+  const span = noiseEventSpan(group);
+  const start = span ? span[0] : 0;
+  const end = span ? span[1] : start;
+  return {
+    Name: group.name || '',
+    layerId: typeof group.layerId === 'string' ? group.layerId : DEFAULT_NOISE_LAYER,
+    bottomLeft: structuredClone(group.bottomLeft ?? { x: -250, y: -150 }),
+    topRight: structuredClone(group.topRight ?? { x: 250, y: 150 }),
+    appearTime: fromNumber(start + delta),
+    disappearTime: fromNumber(end + delta),
+    activeIntervals: [],
+    isInvert: Boolean(group.isInvert),
+    moveXEvents: [], moveYEvents: [], rotateEvents: [], scaleXEvents: [], scaleYEvents: [],
+  };
+}
+
+function mergeNoiseEventsInto(area, group, delta) {
+  let appended = 0;
+  for (const type of NOISE_TRACKS) {
+    const incoming = group.events?.[type];
+    if (!Array.isArray(incoming) || !incoming.length) continue;
+    const shifted = incoming.map(event => shiftItem(event, delta));
+    const merged = [...(area[type] ?? []), ...shifted].sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
+    const kept = [];
+    let previousEnd = -Infinity;
+    for (const event of merged) {
+      const start = safeBeatValue(event.startTime);
+      const end = safeBeatValue(event.endTime);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+      if (start < previousEnd - 1e-9) continue;
+      kept.push(event);
+      previousEnd = end;
+      if (shifted.includes(event)) appended += 1;
+    }
+    area[type] = kept;
+  }
+  return appended;
+}
+
+function expandNoiseBounds(area) {
+  let low = safeBeatValue(area.appearTime);
+  let high = safeBeatValue(area.disappearTime);
+  for (const type of NOISE_TRACKS) {
+    for (const event of area[type] ?? []) {
+      const start = safeBeatValue(event.startTime);
+      const end = safeBeatValue(event.endTime);
+      if (Number.isFinite(start)) low = Math.min(low, start);
+      if (Number.isFinite(end)) high = Math.max(high, end);
+    }
+  }
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return;
+  if (low < safeBeatValue(area.appearTime)) area.appearTime = fromNumber(low);
+  if (high > safeBeatValue(area.disappearTime)) area.disappearTime = fromNumber(high);
+}
+
+// ── default / sync / noise (append) ─────────────────────────────────────
+function commitStandard(api, session, payload) {
+  const mapping = computeMapping(api, session, payload);
+  const { chart, delta, mapLine, noteLines, eventLines } = mapping;
+  const currentLayer = Number.isInteger(session.eventLayer) ? session.eventLayer : 0;
+
+  const lines = [...chart.judgeLineList];
+  const notesByLine = new Map();
+  (payload.notes ?? []).forEach((entry, index) => {
+    if (!entry?.note) return;
+    const lineIndex = mapLine(noteLines[index]);
+    if (!lines[lineIndex]) return;
+    if (!notesByLine.has(lineIndex)) notesByLine.set(lineIndex, []);
+    notesByLine.get(lineIndex).push(shiftItem(entry.note, delta));
+  });
+  const noteIndexes = new Map();
+  for (const [lineIndex, added] of notesByLine) {
+    const line = lines[lineIndex];
+    const existing = line.notes ?? [];
+    const notes = [...existing, ...added];
+    lines[lineIndex] = { ...line, notes, numOfNotes: notes.length };
+    noteIndexes.set(lineIndex, added.map((_, offset) => existing.length + offset));
+  }
+
+  let working = { ...chart, judgeLineList: lines };
+
+  const eventGroups = new Map();
+  const eventAppends = [];
+  let skippedPaint = 0;
+  (payload.events ?? []).forEach((entry, index) => {
+    if (!entry?.event || !entry.type) return;
+    const lineIndex = mapLine(eventLines[index]);
+    if (!working.judgeLineList[lineIndex]) return;
+    const layer = Number.isInteger(entry.layer) ? Math.max(0, entry.layer) : 0;
+    const list = eventListOf(working, lineIndex, layer, entry.type);
+    if (!list) { skippedPaint += 1; return; }
+    if (!eventGroups.has(lineIndex)) eventGroups.set(lineIndex, new Map());
+    const byLayer = eventGroups.get(lineIndex);
+    if (!byLayer.has(layer)) byLayer.set(layer, new Map());
+    const byType = byLayer.get(layer);
+    if (!byType.has(entry.type)) byType.set(entry.type, [...list]);
+    byType.get(entry.type).push(shiftItem(entry.event, delta));
+    eventAppends.push({ line: lineIndex, layer, type: entry.type, first: list.length });
+  });
+
+  const appendIndex = new Map();
+  for (const append of eventAppends) {
+    const key = append.line + ':' + append.layer + ':' + append.type;
+    if (!appendIndex.has(key)) appendIndex.set(key, { ...append, count: 0 });
+    appendIndex.get(key).count += 1;
+  }
+  const appends = [...appendIndex.values()];
+
+  for (const [lineIndex, byLayer] of eventGroups) {
+    const source = working.judgeLineList[lineIndex];
+    const eventLayers = Array.isArray(source.eventLayers) ? source.eventLayers.map(bucket => ({ ...bucket })) : [];
+    const extended = { ...(source.extended ?? {}) };
+    for (const [layer, byType] of byLayer) {
+      while (eventLayers.length <= layer) eventLayers.push({});
+      const bucket = { ...eventLayers[layer] };
+      for (const [type, list] of byType) {
+        if (EVENT_TYPES.includes(type)) bucket[type] = list;
+        else extended[type] = list;
+      }
+      eventLayers[layer] = bucket;
+    }
+    const nextLines = [...working.judgeLineList];
+    nextLines[lineIndex] = { ...source, eventLayers, extended };
+    working = { ...working, judgeLineList: nextLines };
+  }
+
+  let appendedNoise = 0;
+  if (payload.noise?.length) {
+    const appended = payload.noise.map(area => shiftNoiseArea(area, delta));
+    working = ensureNoiseLayers(working, appended, payload.noiseLayers);
+    working = { ...working, blockAreaList: [...(working.blockAreaList ?? []), ...appended] };
+    appendedNoise = appended.length;
+  }
+
+  let appendedNoiseEvents = 0;
+  if (payload.noiseEvents?.length) {
+    const areas = [...(working.blockAreaList ?? [])];
+    const touched = [];
+    for (const group of payload.noiseEvents) {
+      const name = typeof group.name === 'string' ? group.name : '';
+      let index = name ? areas.findIndex(area => area.Name === name) : -1;
+      let area;
+      if (index >= 0) {
+        area = structuredClone(areas[index]);
+        areas[index] = area;
+      } else {
+        area = createNoiseAreaShell(group, delta);
+        areas.push(area);
+      }
+      touched.push(area);
+      appendedNoiseEvents += mergeNoiseEventsInto(area, group, delta);
+      expandNoiseBounds(area);
+    }
+    working = { ...working, blockAreaList: areas };
+    working = ensureNoiseLayers(working, touched, payload.noiseLayers);
+  }
+
+  let appendedGlobal = 0;
+  if (payload.globalEvents?.length) {
+    const store = structuredClone(working.globalEvents ?? { version: 1, types: {} });
+    store.types = store.types ?? {};
+    for (const entry of payload.globalEvents) {
+      if (!store.types[entry.typeId]) {
+        const definition = payload.globalTypes?.[entry.typeId];
+        if (!definition) continue;
+        store.types[entry.typeId] = structuredClone(definition);
+      }
+      const column = store.types[entry.typeId].columns?.[entry.columnId];
+      if (!column) continue;
+      column.events = [...(column.events ?? []), shiftItem(entry.event, delta)];
+      column.events.sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
+      appendedGlobal += 1;
+    }
+    working = { ...working, globalEvents: store };
+  }
+
+  const noteCount = [...notesByLine.values()].reduce((sum, list) => sum + list.length, 0);
+  const eventCount = appends.reduce((sum, append) => sum + append.count, 0);
+  const totalAdded = noteCount + eventCount + appendedNoise + appendedNoiseEvents + appendedGlobal;
+  if (!totalAdded) return { error: '没有可粘贴的内容' };
+
+  const beforeSelection = beforeSelectionOf(session);
+  const multiEventSelection = new Map();
+  for (const append of appends) {
+    const extendedTrack = !EVENT_TYPES.includes(append.type);
+    if (!extendedTrack && append.layer !== currentLayer) continue;
+    if (!multiEventSelection.has(append.line)) multiEventSelection.set(append.line, new Set());
+    const keys = multiEventSelection.get(append.line);
+    for (let offset = 0; offset < append.count; offset++) keys.add(append.type + ':' + (append.first + offset));
+  }
+  const multiLineSelection = new Map();
+  for (const [lineIndex, indices] of noteIndexes) multiLineSelection.set(lineIndex, new Set(indices));
+
+  session.multiLineSelection = multiLineSelection;
+  session.selection = new Set(multiLineSelection.get(session.lineIndex) ?? []);
+  session.multiEventSelection = multiEventSelection;
+  session.eventSelection = new Set(multiEventSelection.get(session.lineIndex) ?? []);
+  session.focus = (payload.notes ?? []).length ? 'notes' : (payload.events ?? []).length ? 'events' : session.focus;
+
+  doCommit(session, '跨谱粘贴', working, beforeSelection);
+  try { api.editor.invalidate?.(); } catch { /* ignore */ }
+
+  return {
+    committed: true,
+    delta,
+    targetLine: mapping.target,
+    counts: { notes: noteCount, events: eventCount, noise: appendedNoise, noiseEvents: appendedNoiseEvents, globalEvents: appendedGlobal, skippedPaint },
+  };
+}
+
+// ── whole-line replace ──────────────────────────────────────────────────
+function commitLine(api, session, payload, target) {
+  const chart = session.chart;
+  const lines = [...(chart.judgeLineList ?? [])];
+  const source = structuredClone(payload.lineProperties ?? createLineShell());
+  source.notes = Array.isArray(source.notes) ? source.notes : [];
+  source.numOfNotes = source.notes.length;
+  source.eventLayers = Array.isArray(source.eventLayers) && source.eventLayers.length ? source.eventLayers : [{}];
+  source.extended = source.extended && typeof source.extended === 'object' ? source.extended : {};
+
+  let index;
+  if (target?.type === 'new') {
+    index = lines.length;
+    lines.push(source);
+  } else {
+    index = Number.isInteger(target?.lineIndex)
+      ? target.lineIndex
+      : (Number.isInteger(payload.lineIndex) ? payload.lineIndex : 0);
+    while (lines.length <= index) lines.push(createLineShell());
+    lines[index] = source;
+  }
+
+  const next = { ...chart, judgeLineList: lines };
+  const beforeSelection = beforeSelectionOf(session);
+  session.lineIndex = index;
+  session.selection = new Set();
+  session.eventSelection = new Set();
+  session.focus = 'notes';
+  doCommit(session, target?.type === 'new' ? '整线新建粘贴' : '整线替换粘贴', next, beforeSelection);
+  try { api.editor.selectLine?.(index); } catch { /* ignore */ }
+  try { api.editor.invalidate?.(); } catch { /* ignore */ }
+  return {
+    committed: true,
+    counts: { notes: source.notes.length, events: countLineEvents(source), noise: 0, noiseEvents: 0, globalEvents: 0, lines: 1 },
+  };
+}
+
+// ── beat-range overwrite (chart) ────────────────────────────────────────
+function clearRange(lines, low, high) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    let changed = false;
+    const notes = (line.notes ?? []).filter(note => !overlay(safeBeatValue(note.startTime), safeBeatValue(note.endTime), low, high));
+    if (notes.length !== (line.notes ?? []).length) changed = true;
+    const eventLayers = (line.eventLayers ?? []).map(bucket => {
+      const nextBucket = { ...bucket };
+      for (const type of EVENT_TYPES) {
+        const list = bucket[type];
+        if (!Array.isArray(list)) continue;
+        const kept = list.filter(event => !overlay(safeBeatValue(event.startTime), safeBeatValue(event.endTime), low, high));
+        if (kept.length !== list.length) { nextBucket[type] = kept; changed = true; }
+      }
+      return nextBucket;
+    });
+    const extended = { ...(line.extended ?? {}) };
+    for (const [type, list] of Object.entries(extended)) {
+      if (!Array.isArray(list)) continue;
+      const kept = list.filter(event => !overlay(safeBeatValue(event.startTime), safeBeatValue(event.endTime), low, high));
+      if (kept.length !== list.length) { extended[type] = kept; changed = true; }
+    }
+    if (changed) lines[index] = { ...line, notes, numOfNotes: notes.length, eventLayers, extended };
+  }
+}
+
+function appendNotes(lines, notes, low, high) {
+  const notesByLine = new Map();
+  for (const entry of notes ?? []) {
+    if (!entry?.note) continue;
+    const lineIndex = Number.isInteger(entry.line) ? entry.line : 0;
+    if (!lines[lineIndex]) continue;
+    if (!notesByLine.has(lineIndex)) notesByLine.set(lineIndex, []);
+    notesByLine.get(lineIndex).push(structuredClone(entry.note));
+  }
+  for (const [lineIndex, added] of notesByLine) {
+    const line = lines[lineIndex];
+    const merged = [...(line.notes ?? []), ...added];
+    lines[lineIndex] = { ...line, notes: merged, numOfNotes: merged.length };
+  }
+  return [...notesByLine.values()].reduce((sum, list) => sum + list.length, 0);
+}
+
+function appendLayerEvents(lines, events) {
+  const grouped = new Map();
+  for (const entry of events ?? []) {
+    if (!entry?.event || !entry.type) continue;
+    const lineIndex = Number.isInteger(entry.line) ? entry.line : 0;
+    if (!lines[lineIndex]) continue;
+    const layer = Number.isInteger(entry.layer) ? Math.max(0, entry.layer) : 0;
+    if (!grouped.has(lineIndex)) grouped.set(lineIndex, new Map());
+    const byLayer = grouped.get(lineIndex);
+    if (!byLayer.has(layer)) byLayer.set(layer, new Map());
+    const byType = byLayer.get(layer);
+    if (!byType.has(entry.type)) byType.set(entry.type, []);
+    byType.get(entry.type).push(structuredClone(entry.event));
+  }
+  let total = 0;
+  for (const [lineIndex, byLayer] of grouped) {
+    const source = lines[lineIndex];
+    const eventLayers = Array.isArray(source.eventLayers) ? source.eventLayers.map(bucket => ({ ...bucket })) : [];
+    const extended = { ...(source.extended ?? {}) };
+    for (const [layer, byType] of byLayer) {
+      while (eventLayers.length <= layer) eventLayers.push({});
+      const bucket = { ...eventLayers[layer] };
+      for (const [type, list] of byType) {
+        const sorted = [...list].sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
+        if (EVENT_TYPES.includes(type)) bucket[type] = sorted;
+        else extended[type] = sorted;
+        total += list.length;
+      }
+      eventLayers[layer] = bucket;
+    }
+    lines[lineIndex] = { ...source, eventLayers, extended };
+  }
+  return total;
+}
+
+function clearAreas(chart, low, high) {
+  return (chart.blockAreaList ?? []).filter(area =>
+    !(area && overlay(safeBeatValue(area.appearTime), safeBeatValue(area.disappearTime), low, high)));
+}
+
+function clearGlobal(store, low, high) {
+  for (const type of Object.values(store.types ?? {})) {
+    for (const column of Object.values(type.columns ?? {})) {
+      if (!Array.isArray(column.events)) continue;
+      column.events = column.events.filter(event => !overlay(safeBeatValue(event.startTime), safeBeatValue(event.endTime), low, high));
+    }
+  }
+}
+
+function appendGlobal(store, entries, definitions) {
+  let total = 0;
+  for (const entry of entries ?? []) {
+    if (!store.types[entry.typeId]) {
+      const definition = definitions?.[entry.typeId];
+      if (!definition) continue;
+      store.types[entry.typeId] = structuredClone(definition);
+    }
+    const column = store.types[entry.typeId].columns?.[entry.columnId];
+    if (!column) continue;
+    column.events = [...(column.events ?? []), structuredClone(entry.event)];
+    column.events.sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
+    total += 1;
+  }
+  return total;
+}
+
+function commitChart(api, session, payload) {
+  const chart = session.chart;
+  const range = Array.isArray(payload.range) ? payload.range : null;
+  if (!range || !Number.isFinite(range[0]) || !Number.isFinite(range[1])) return { error: '片段缺少区间' };
+  const [low, high] = range;
+
+  const lines = [...(chart.judgeLineList ?? [])];
+  const targetCount = Math.max(Number.isInteger(payload.lineCount) ? payload.lineCount : 0, lines.length);
+  while (lines.length < targetCount) lines.push(structuredClone(payload.lineShells?.[lines.length] ?? createLineShell()));
+  clearRange(lines, low, high);
+  const notes = appendNotes(lines, payload.notes, low, high);
+  const events = appendLayerEvents(lines, payload.events);
+
+  let working = { ...chart, judgeLineList: lines };
+  const appended = (payload.noise ?? []).map(area => structuredClone(area));
+  if (appended.length) working = ensureNoiseLayers(working, appended, payload.noiseLayers);
+  working = { ...working, blockAreaList: [...clearAreas(working, low, high), ...appended] };
+
+  let globalCount = 0;
+  if (payload.globalEvents?.length) {
+    const store = structuredClone(working.globalEvents ?? { version: 1, types: {} });
+    store.types = store.types ?? {};
+    clearGlobal(store, low, high);
+    globalCount = appendGlobal(store, payload.globalEvents, payload.globalTypes);
+    working = { ...working, globalEvents: store };
+  }
+
+  const counts = {
+    notes,
+    events,
+    noise: appended.length,
+    noiseEvents: 0,
+    globalEvents: globalCount,
+    lines: targetCount,
+  };
+  if (!counts.notes && !counts.events && !counts.noise && !counts.globalEvents) return { error: '没有可粘贴的内容' };
+
+  const beforeSelection = beforeSelectionOf(session);
+  doCommit(session, '整谱覆盖', working, beforeSelection);
+  try { api.editor.invalidate?.(); } catch { /* ignore */ }
+  return { committed: true, counts };
+}
+
+// ── custom overwrite ────────────────────────────────────────────────────
+function commitCustom(api, session, payload) {
+  const chart = session.chart;
+  const range = Array.isArray(payload.range) ? payload.range : null;
+  if (!range || !Number.isFinite(range[0]) || !Number.isFinite(range[1])) return { error: '片段缺少区间' };
+  const [low, high] = range;
+  const selection = payload.customSelection ?? {};
+  const indices = Object.keys(selection).map(Number).filter(Number.isInteger).sort((left, right) => left - right);
+  if (!indices.length) return { error: '片段缺少勾选信息' };
+
+  const lines = [...(chart.judgeLineList ?? [])];
+  const maxIndex = Math.max(
+    ...indices,
+    ...(payload.notes ?? []).map(entry => (Number.isInteger(entry.line) ? entry.line : 0)),
+    ...(payload.events ?? []).map(entry => (Number.isInteger(entry.line) ? entry.line : 0)),
+    0,
+  );
+  while (lines.length <= maxIndex) lines.push(structuredClone(payload.lineShells?.[lines.length] ?? createLineShell()));
+
+  for (const lineIndex of indices) {
+    const line = lines[lineIndex];
+    if (!line) continue;
+    const choice = selection[lineIndex] ?? {};
+    let changed = false;
+    let notes = line.notes ?? [];
+    if (choice.notes) {
+      const kept = notes.filter(note => !overlay(safeBeatValue(note.startTime), safeBeatValue(note.endTime), low, high));
+      if (kept.length !== notes.length) { notes = kept; changed = true; }
+    }
+    const eventLayers = (line.eventLayers ?? []).map((bucket, layer) => {
+      const next = { ...bucket };
+      if (!choice['l' + layer]) return next;
+      for (const type of EVENT_TYPES) {
+        const list = bucket[type];
+        if (!Array.isArray(list)) continue;
+        const kept = list.filter(event => !overlay(safeBeatValue(event.startTime), safeBeatValue(event.endTime), low, high));
+        if (kept.length !== list.length) { next[type] = kept; changed = true; }
+      }
+      return next;
+    });
+    const extended = { ...(line.extended ?? {}) };
+    if (choice.fx) {
+      for (const [type, list] of Object.entries(extended)) {
+        if (!Array.isArray(list)) continue;
+        const kept = list.filter(event => !overlay(safeBeatValue(event.startTime), safeBeatValue(event.endTime), low, high));
+        if (kept.length !== list.length) { extended[type] = kept; changed = true; }
+      }
+    }
+    if (changed) lines[lineIndex] = { ...line, notes, numOfNotes: notes.length, eventLayers, extended };
+  }
+
+  const notes = appendNotes(lines, payload.notes, low, high);
+  const events = appendLayerEvents(lines, payload.events);
+
+  let working = { ...chart, judgeLineList: lines };
+  const wantNoise = payload.customNoise?.enabled && (payload.customNoise.basic || payload.customNoise.events);
+  let appendedNoise = 0;
+  let appendedNoiseEvents = 0;
+  if (wantNoise) {
+    const appended = (payload.noise ?? []).map(area => structuredClone(area));
+    if (appended.length) working = ensureNoiseLayers(working, appended, payload.noiseLayers);
+    const groups = (payload.noiseEvents ?? []).map(group => createNoiseAreaShell(group, 0));
+    if (groups.length) working = ensureNoiseLayers(working, groups, payload.noiseLayers);
+    working = { ...working, blockAreaList: [...clearAreas(working, low, high), ...appended, ...groups] };
+    appendedNoise = appended.length;
+    appendedNoiseEvents = (payload.noiseEvents ?? []).reduce((sum, group) =>
+      sum + NOISE_TRACKS.reduce((count, type) => count + (group.events?.[type]?.length ?? 0), 0), 0);
+  }
+
+  if (!notes && !events && !appendedNoise && !appendedNoiseEvents) return { error: '没有可粘贴的内容' };
+
+  const beforeSelection = beforeSelectionOf(session);
+  doCommit(session, '自定义覆盖', working, beforeSelection);
+  try { api.editor.invalidate?.(); } catch { /* ignore */ }
+  return { committed: true, counts: { notes, events, noise: appendedNoise, noiseEvents: appendedNoiseEvents, globalEvents: 0, lines: indices.length } };
+}
+
+// ── plan + dispatch ────────────────────────────────────────────────────
+export function commitPayload(api, payload, target) {
+  const session = api.editor.session;
+  if (!session?.chart) return { error: '当前没有打开的谱面' };
+  const mode = payload?.mode ?? 'default';
+  if (mode === 'line') return commitLine(api, session, payload, target);
+  if (mode === 'chart') return commitChart(api, session, payload);
+  if (mode === 'custom') return commitCustom(api, session, payload);
+  return commitStandard(api, session, payload);
+}
