@@ -444,17 +444,23 @@ export function createPanel(api, getState, callbacks = {}) {
   }
 
   function buildAbout() {
-    const manifest = api.manifest ?? {};
-    const name = manifest.name?.['zh-CN'] ?? manifest.id ?? '';
-    const description = manifest.description?.['zh-CN'] ?? '';
     return el('div', { class: 'ccc-section' },
       el('div', { class: 'ccc-section-title', text: '关于' }),
-      el('p', { class: 'ccc-hint', text: '模组信息。' }),
-      el('div', { class: 'ccc-about' },
-        el('div', { class: 'ccc-diag-row' }, el('span', { class: 'ccc-diag-key', text: '名称' }), el('span', { class: 'ccc-diag-value', text: name })),
-        el('div', { class: 'ccc-diag-row' }, el('span', { class: 'ccc-diag-key', text: '版本' }), el('span', { class: 'ccc-diag-value', text: manifest.version ?? '' })),
-        el('div', { class: 'ccc-diag-row' }, el('span', { class: 'ccc-diag-key', text: '协议' }), el('span', { class: 'ccc-diag-value', text: 'rpen-mod / API 1' })),
-        el('p', { class: 'ccc-hint', text: description })));
+      el('div', { class: 'ccc-about-grid' },
+        el('span', { class: 'ccc-about-label', text: '作者' }),
+        el('span', { class: 'ccc-about-value', text: '一只仰望星空的小狼' }),
+        el('span', { class: 'ccc-about-label', text: 'GitHub' }),
+        el('a', {
+          class: 'ccc-about-value',
+          href: 'https://github.com/AWolfLUTS/RPENmod-Cross-project-copying',
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: 'github.com/AWolfLUTS/RPENmod-Cross-project-copying',
+        }),
+        el('span', { class: 'ccc-about-label', text: '版本' }),
+        el('span', { class: 'ccc-about-value', text: 'v' + (api.manifest?.version ?? '—') })),
+      el('div', { class: 'ccc-reset-row' },
+        el('button', { class: 'ccc-add', type: 'button', text: '重看新手教程', onclick: () => callbacks.tutorial?.() })));
   }
 
   function buildBody() {
@@ -477,9 +483,7 @@ export function createPanel(api, getState, callbacks = {}) {
         buildHistory(state),
         el('p', { class: 'ccc-hint', text: '不同模组版本之间的剪贴板传递原则上可以通用，但建议将双端模组更新至同一版本进行使用。' })),
       buildDiagnostics(state),
-      buildAbout(),
-      el('div', { class: 'ccc-actions' },
-        el('button', { class: 'ccc-btn', type: 'button', text: '新手教程', title: '重新查看安装与使用教程。', onclick: () => callbacks.tutorial?.() })));
+      buildAbout());
   }
 
   function updateStatus(state) {

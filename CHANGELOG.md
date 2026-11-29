@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## v1.0.1
+
+### 优化 / Improvements
+- 「关于」区布局重排，并统一提供「重看新手教程」入口。
+- README 增加封面、快速下载链接与 Releases 入口。
+- 其他描述文本细节修正。
+
+### 功能 / Features
+- 发布到模组市场。
+- 其他细节功能修正。
+
+
 ## v1.0.0（首次发布 / Initial release）
 
 ### 功能 / Features

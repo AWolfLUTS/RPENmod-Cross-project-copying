@@ -1,4 +1,4 @@
-// Cross Chart Clipboard v1.0.0 — takeover of Ctrl+C / Ctrl+V.
+// Cross Chart Clipboard — takeover of Ctrl+C / Ctrl+V.
 // Native behaviour is untouched while the switch is off. Six modes:
 // default / sync / noise / line / chart / custom.
 import { loadState, saveState, pushHistory, removeHistory, clearHistory } from './state.mjs';
