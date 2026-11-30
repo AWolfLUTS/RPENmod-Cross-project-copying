@@ -369,14 +369,14 @@ export async function activate(api) {
     });
     if (!confirmed) { toast('已取消粘贴', 'warning'); return; }
     await commitLoaded(payload, target);
-    await releaseTransient();
+    await releaseTransient(encode(payload));
   }
 
   async function handleOverwritePaste(payload) {
     const sameChart = payload.source?.chartId && payload.source.chartId === chartId;
     if (sameChart) {
       toast('该模式不支持本谱面内复制粘贴', 'error');
-      await releaseTransient();
+      await releaseTransient(encode(payload));
       return;
     }
     const range = Array.isArray(payload.range) ? '[' + formatBeat(payload.range[0]) + ', ' + formatBeat(payload.range[1]) + ')' : '';
@@ -391,14 +391,21 @@ export async function activate(api) {
     });
     if (!confirmed) { toast('已取消粘贴', 'warning'); return; }
     await commitLoaded(payload);
-    await releaseTransient();
+    await releaseTransient(encode(payload));
   }
 
-  async function releaseTransient() {
+  async function releaseTransient(expected) {
     previewPayload = null;
     previewSignature = null;
     try { restorePreview(api); } catch { /* ignore */ }
-    try { await writeClipboard(''); } catch { /* ignore */ }
+    // Clear only when the clipboard still holds this fragment; never wipe
+    // unrelated content the user copied while a dialog was open.
+    try {
+      const current = await readText();
+      if (!current?.error && typeof current?.text === 'string' && current.text === expected) {
+        await writeClipboard('');
+      }
+    } catch { /* ignore */ }
     panel.refresh();
   }
 
@@ -413,6 +420,7 @@ export async function activate(api) {
       if (counts.noiseEvents) parts.push(counts.noiseEvents + ' 噪域事件');
       if (counts.globalEvents) parts.push(counts.globalEvents + ' 全局事件');
       if (counts.skippedPaint) log('跳过 paintEvents：' + counts.skippedPaint);
+      if (counts.skippedInvalid) log('跳过非法层/线数据：' + counts.skippedInvalid);
       toast('已粘贴：' + parts.join(' / '), 'success');
       panel.refresh();
     } catch (error) {

@@ -4,12 +4,17 @@
 //   chart              — clear + overwrite a beat range (absolute timestamps)
 //   custom             — clear + overwrite only the picked per-line content
 import { fromNumber, safeBeatValue, shiftItem, shiftNoiseArea } from './beat.mjs';
-import { DEFAULT_NOISE_LAYER, EVENT_TYPES, NOISE_TRACKS } from './payload.mjs';
+import { DEFAULT_NOISE_LAYER, DANGEROUS_KEYS, EVENT_TYPES, MAX_EVENT_LAYERS, MAX_LINES, NOISE_TRACKS } from './payload.mjs';
 import { eventListOf } from './events.mjs';
 import { hoveredLine, pointerBeat } from './navigate.mjs';
 
+// Half-open range [low, high): an object starting exactly at `high` is outside.
 function overlay(start, end, low, high) {
-  return Number.isFinite(start) && Number.isFinite(end) && end >= low && start <= high;
+  return Number.isFinite(start) && Number.isFinite(end) && end >= low && start < high;
+}
+
+function own(object, key) {
+  return Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
 }
 
 function lineOrderPositions(order) {
@@ -228,11 +233,13 @@ function commitStandard(api, session, payload) {
   const eventGroups = new Map();
   const eventAppends = [];
   let skippedPaint = 0;
+  let skippedInvalid = 0;
   (payload.events ?? []).forEach((entry, index) => {
     if (!entry?.event || !entry.type) return;
     const lineIndex = mapLine(eventLines[index]);
     if (!working.judgeLineList[lineIndex]) return;
     const layer = Number.isInteger(entry.layer) ? Math.max(0, entry.layer) : 0;
+    if (layer >= MAX_EVENT_LAYERS) { skippedInvalid += 1; return; }
     const list = eventListOf(working, lineIndex, layer, entry.type);
     if (!list) { skippedPaint += 1; return; }
     if (!eventGroups.has(lineIndex)) eventGroups.set(lineIndex, new Map());
@@ -305,18 +312,7 @@ function commitStandard(api, session, payload) {
   if (payload.globalEvents?.length) {
     const store = structuredClone(working.globalEvents ?? { version: 1, types: {} });
     store.types = store.types ?? {};
-    for (const entry of payload.globalEvents) {
-      if (!store.types[entry.typeId]) {
-        const definition = payload.globalTypes?.[entry.typeId];
-        if (!definition) continue;
-        store.types[entry.typeId] = structuredClone(definition);
-      }
-      const column = store.types[entry.typeId].columns?.[entry.columnId];
-      if (!column) continue;
-      column.events = [...(column.events ?? []), shiftItem(entry.event, delta)];
-      column.events.sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
-      appendedGlobal += 1;
-    }
+    appendedGlobal = appendGlobal(store, payload.globalEvents, payload.globalTypes, delta);
     working = { ...working, globalEvents: store };
   }
 
@@ -350,7 +346,7 @@ function commitStandard(api, session, payload) {
     committed: true,
     delta,
     targetLine: mapping.target,
-    counts: { notes: noteCount, events: eventCount, noise: appendedNoise, noiseEvents: appendedNoiseEvents, globalEvents: appendedGlobal, skippedPaint },
+    counts: { notes: noteCount, events: eventCount, noise: appendedNoise, noiseEvents: appendedNoiseEvents, globalEvents: appendedGlobal, skippedPaint, skippedInvalid },
   };
 }
 
@@ -362,16 +358,19 @@ function commitLine(api, session, payload, target) {
   source.notes = Array.isArray(source.notes) ? source.notes : [];
   source.numOfNotes = source.notes.length;
   source.eventLayers = Array.isArray(source.eventLayers) && source.eventLayers.length ? source.eventLayers : [{}];
+  source.eventLayers = source.eventLayers.slice(0, MAX_EVENT_LAYERS);
   source.extended = source.extended && typeof source.extended === 'object' ? source.extended : {};
 
   let index;
   if (target?.type === 'new') {
+    if (lines.length >= MAX_LINES) return { error: '判定线数量已达上限' };
     index = lines.length;
     lines.push(source);
   } else {
     index = Number.isInteger(target?.lineIndex)
       ? target.lineIndex
       : (Number.isInteger(payload.lineIndex) ? payload.lineIndex : 0);
+    index = Math.min(Math.max(0, index), MAX_LINES - 1);
     while (lines.length <= index) lines.push(createLineShell());
     lines[index] = source;
   }
@@ -439,9 +438,11 @@ function appendLayerEvents(lines, events) {
   const grouped = new Map();
   for (const entry of events ?? []) {
     if (!entry?.event || !entry.type) continue;
-    const lineIndex = Number.isInteger(entry.line) ? entry.line : 0;
+    if (!Number.isInteger(entry.line) || entry.line < 0 || entry.line >= MAX_LINES) continue;
+    const lineIndex = entry.line;
     if (!lines[lineIndex]) continue;
-    const layer = Number.isInteger(entry.layer) ? Math.max(0, entry.layer) : 0;
+    const layer = Number.isInteger(entry.layer) ? entry.layer : 0;
+    if (layer < 0 || layer >= MAX_EVENT_LAYERS) continue;
     if (!grouped.has(lineIndex)) grouped.set(lineIndex, new Map());
     const byLayer = grouped.get(lineIndex);
     if (!byLayer.has(layer)) byLayer.set(layer, new Map());
@@ -458,9 +459,10 @@ function appendLayerEvents(lines, events) {
       while (eventLayers.length <= layer) eventLayers.push({});
       const bucket = { ...eventLayers[layer] };
       for (const [type, list] of byType) {
-        const sorted = [...list].sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
-        if (EVENT_TYPES.includes(type)) bucket[type] = sorted;
-        else extended[type] = sorted;
+        const container = EVENT_TYPES.includes(type) ? bucket : extended;
+        const existing = Array.isArray(container[type]) ? container[type] : [];
+        const sorted = [...existing, ...list].sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
+        container[type] = sorted;
         total += list.length;
       }
       eventLayers[layer] = bucket;
@@ -484,17 +486,25 @@ function clearGlobal(store, low, high) {
   }
 }
 
-function appendGlobal(store, entries, definitions) {
+function appendGlobal(store, entries, definitions, delta = 0) {
+  store.types = store.types ?? {};
   let total = 0;
   for (const entry of entries ?? []) {
-    if (!store.types[entry.typeId]) {
-      const definition = definitions?.[entry.typeId];
+    if (!entry || typeof entry.typeId !== 'string' || typeof entry.columnId !== 'string') continue;
+    if (DANGEROUS_KEYS.has(entry.typeId) || DANGEROUS_KEYS.has(entry.columnId)) continue;
+    let type = own(store.types, entry.typeId) ? store.types[entry.typeId] : null;
+    if (!type) {
+      const definition = definitions && own(definitions, entry.typeId) ? definitions[entry.typeId] : null;
       if (!definition) continue;
-      store.types[entry.typeId] = structuredClone(definition);
+      type = structuredClone(definition);
+      store.types[entry.typeId] = type;
     }
-    const column = store.types[entry.typeId].columns?.[entry.columnId];
-    if (!column) continue;
-    column.events = [...(column.events ?? []), structuredClone(entry.event)];
+    const columns = type.columns;
+    if (!columns || typeof columns !== 'object' || !own(columns, entry.columnId)) continue;
+    const column = columns[entry.columnId];
+    if (!column || typeof column !== 'object') continue;
+    if (!Array.isArray(column.events)) column.events = [];
+    column.events = [...column.events, shiftItem(entry.event, delta)];
     column.events.sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
     total += 1;
   }
@@ -508,7 +518,8 @@ function commitChart(api, session, payload) {
   const [low, high] = range;
 
   const lines = [...(chart.judgeLineList ?? [])];
-  const targetCount = Math.max(Number.isInteger(payload.lineCount) ? payload.lineCount : 0, lines.length);
+  const requestedCount = Number.isInteger(payload.lineCount) ? Math.min(Math.max(0, payload.lineCount), MAX_LINES) : 0;
+  const targetCount = Math.max(requestedCount, lines.length);
   while (lines.length < targetCount) lines.push(structuredClone(payload.lineShells?.[lines.length] ?? createLineShell()));
   clearRange(lines, low, high);
   const notes = appendNotes(lines, payload.notes, low, high);
@@ -519,12 +530,14 @@ function commitChart(api, session, payload) {
   if (appended.length) working = ensureNoiseLayers(working, appended, payload.noiseLayers);
   working = { ...working, blockAreaList: [...clearAreas(working, low, high), ...appended] };
 
+  // Always clear the target range's global events (overwrite semantics), then
+  // append the fragment's globals if it has any.
   let globalCount = 0;
-  if (payload.globalEvents?.length) {
+  if (working.globalEvents || payload.globalEvents?.length) {
     const store = structuredClone(working.globalEvents ?? { version: 1, types: {} });
     store.types = store.types ?? {};
     clearGlobal(store, low, high);
-    globalCount = appendGlobal(store, payload.globalEvents, payload.globalTypes);
+    if (payload.globalEvents?.length) globalCount = appendGlobal(store, payload.globalEvents, payload.globalTypes);
     working = { ...working, globalEvents: store };
   }
 
@@ -551,16 +564,18 @@ function commitCustom(api, session, payload) {
   if (!range || !Number.isFinite(range[0]) || !Number.isFinite(range[1])) return { error: '片段缺少区间' };
   const [low, high] = range;
   const selection = payload.customSelection ?? {};
-  const indices = Object.keys(selection).map(Number).filter(Number.isInteger).sort((left, right) => left - right);
+  const indices = Object.keys(selection)
+    .map(Number)
+    .filter(index => Number.isInteger(index) && index >= 0 && index < MAX_LINES)
+    .sort((left, right) => left - right);
   if (!indices.length) return { error: '片段缺少勾选信息' };
 
   const lines = [...(chart.judgeLineList ?? [])];
-  const maxIndex = Math.max(
-    ...indices,
-    ...(payload.notes ?? []).map(entry => (Number.isInteger(entry.line) ? entry.line : 0)),
-    ...(payload.events ?? []).map(entry => (Number.isInteger(entry.line) ? entry.line : 0)),
-    0,
-  );
+  let maxIndex = 0;
+  for (const index of indices) maxIndex = Math.max(maxIndex, index);
+  for (const entry of payload.notes ?? []) if (Number.isInteger(entry.line) && entry.line >= 0 && entry.line < MAX_LINES) maxIndex = Math.max(maxIndex, entry.line);
+  for (const entry of payload.events ?? []) if (Number.isInteger(entry.line) && entry.line >= 0 && entry.line < MAX_LINES) maxIndex = Math.max(maxIndex, entry.line);
+  maxIndex = Math.min(maxIndex, MAX_LINES - 1);
   while (lines.length <= maxIndex) lines.push(structuredClone(payload.lineShells?.[lines.length] ?? createLineShell()));
 
   for (const lineIndex of indices) {
@@ -605,12 +620,18 @@ function commitCustom(api, session, payload) {
   if (wantNoise) {
     const appended = (payload.noise ?? []).map(area => structuredClone(area));
     if (appended.length) working = ensureNoiseLayers(working, appended, payload.noiseLayers);
-    const groups = (payload.noiseEvents ?? []).map(group => createNoiseAreaShell(group, 0));
+    const groups = [];
+    let mergedEvents = 0;
+    for (const group of payload.noiseEvents ?? []) {
+      const area = createNoiseAreaShell(group, 0);
+      mergedEvents += mergeNoiseEventsInto(area, group, 0);
+      expandNoiseBounds(area);
+      groups.push(area);
+    }
     if (groups.length) working = ensureNoiseLayers(working, groups, payload.noiseLayers);
     working = { ...working, blockAreaList: [...clearAreas(working, low, high), ...appended, ...groups] };
     appendedNoise = appended.length;
-    appendedNoiseEvents = (payload.noiseEvents ?? []).reduce((sum, group) =>
-      sum + NOISE_TRACKS.reduce((count, type) => count + (group.events?.[type]?.length ?? 0), 0), 0);
+    appendedNoiseEvents = mergedEvents;
   }
 
   if (!notes && !events && !appendedNoise && !appendedNoiseEvents) return { error: '没有可粘贴的内容' };

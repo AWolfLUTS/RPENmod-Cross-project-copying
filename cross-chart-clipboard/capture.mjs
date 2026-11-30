@@ -36,7 +36,7 @@ function emptyData() {
 }
 
 function hasAny(data) {
-  return Boolean(data.notes.length || data.events.length || data.noise.length || data.noiseEvents.length || data.lineProperties);
+  return Boolean(data.notes.length || data.events.length || data.noise.length || data.noiseEvents.length || data.globalEvents.length || data.lineProperties);
 }
 
 function spanOf(items, startOf, endOf) {
@@ -51,8 +51,9 @@ function spanOf(items, startOf, endOf) {
   return Number.isFinite(low) ? [low, Number.isFinite(high) ? high : low] : null;
 }
 
+// Half-open range [low, high): an object starting exactly at `high` is outside.
 function overlay(start, end, low, high) {
-  return Number.isFinite(start) && Number.isFinite(end) && end >= low && start <= high;
+  return Number.isFinite(start) && Number.isFinite(end) && end >= low && start < high;
 }
 
 function noteSpan(entry) {

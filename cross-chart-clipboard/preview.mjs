@@ -42,7 +42,8 @@ function groupSpan(group) {
 // Feed the noise editor's own clipboard so its native ghost preview appears.
 function fillNoiseClipboard(api, payload) {
   const editor = api.editor.noiseEditor;
-  const areas = payload.noise ?? [];
+  const areas = (payload.noise ?? []).filter(area =>
+    Number.isFinite(safeBeatValue(area?.appearTime)) && Number.isFinite(safeBeatValue(area?.disappearTime)));
   if (!editor || !areas.length) return;
   try {
     if (noiseClipboardBackup === undefined) {
@@ -142,10 +143,17 @@ export function fill(api, payload) {
   const session = api.editor.session;
   if (!session) return false;
   if (!backup || backup.session !== session) backup = { session, fields: snapshot(session) };
-  session.clipboard = (payload.notes ?? []).map(entry => structuredClone(entry.note));
-  session.clipboardNoteLines = (payload.notes ?? []).map(entry => (Number.isInteger(entry.line) ? entry.line : session.lineIndex));
-  session.eventClipboard = (payload.events ?? []).map(entry => ({ type: entry.type, event: structuredClone(entry.event) }));
-  session.eventClipboardLines = (payload.events ?? []).map(entry => (Number.isInteger(entry.line) ? entry.line : session.lineIndex));
+  // Defensive filter: never hand invalid beats to the native preview painter.
+  const notes = (payload.notes ?? []).filter(entry => entry?.note
+    && Number.isFinite(safeBeatValue(entry.note.startTime))
+    && Number.isFinite(safeBeatValue(entry.note.endTime)));
+  const events = (payload.events ?? []).filter(entry => entry?.event
+    && Number.isFinite(safeBeatValue(entry.event.startTime))
+    && Number.isFinite(safeBeatValue(entry.event.endTime)));
+  session.clipboard = notes.map(entry => structuredClone(entry.note));
+  session.clipboardNoteLines = notes.map(entry => (Number.isInteger(entry.line) ? entry.line : session.lineIndex));
+  session.eventClipboard = events.map(entry => ({ type: entry.type, event: structuredClone(entry.event) }));
+  session.eventClipboardLines = events.map(entry => (Number.isInteger(entry.line) ? entry.line : session.lineIndex));
   session.clipboardLineOrder = Array.isArray(payload.lineOrder) ? [...payload.lineOrder] : [];
   session.clipboardBounds = null;
   session.clipboardVisible = true;
