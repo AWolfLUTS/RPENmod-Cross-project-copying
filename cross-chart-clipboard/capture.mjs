@@ -8,6 +8,7 @@
 import { safeBeatValue } from './beat.mjs';
 import {
   DEFAULT_NOISE_LAYER,
+  DANGEROUS_KEYS,
   EVENT_TYPES,
   MAGIC,
   NOISE_TRACKS,
@@ -49,6 +50,28 @@ function spanOf(items, startOf, endOf) {
     if (Number.isFinite(end)) high = Math.max(high, end);
   }
   return Number.isFinite(low) ? [low, Number.isFinite(high) ? high : low] : null;
+}
+
+function noteKey(entry) {
+  const note = entry.note;
+  return [entry.line, safeBeatValue(note.startTime), safeBeatValue(note.endTime), note.positionX, note.type].join(':');
+}
+
+function eventKey(entry) {
+  const event = entry.event;
+  return [entry.line, entry.layer, entry.type, safeBeatValue(event.startTime), safeBeatValue(event.endTime)].join(':');
+}
+
+function unionByKey(selected, spanEntries, keyOf) {
+  const seen = new Set();
+  const out = [];
+  for (const entry of [...selected, ...spanEntries]) {
+    const key = keyOf(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
 }
 
 // Half-open range [low, high): an object starting exactly at `high` is outside.
@@ -148,11 +171,15 @@ function areaGroup(area) {
   return {
     name: typeof area.Name === 'string' ? area.Name : '',
     isInvert: Boolean(area.isInvert),
-    layerId: typeof area.layerId === 'string' ? area.layerId : DEFAULT_NOISE_LAYER,
+    layerId: isSafeId(area.layerId) ? area.layerId : DEFAULT_NOISE_LAYER,
     bottomLeft: structuredClone(area.bottomLeft),
     topRight: structuredClone(area.topRight),
     events,
   };
+}
+
+function isSafeId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !DANGEROUS_KEYS.has(value);
 }
 
 function noiseLayersUsed(chart, areas) {
@@ -161,11 +188,11 @@ function noiseLayersUsed(chart, areas) {
     ? chart.noiseAreaLayers
     : [{ id: DEFAULT_NOISE_LAYER, name: 'Default', skin: '', parameters: {} }];
   const byId = new Map(layers.map(layer => [layer.id, layer]));
-  const used = new Set(areas.map(area => area.layerId ?? DEFAULT_NOISE_LAYER));
+  const used = new Set(areas.map(area => (isSafeId(area.layerId) ? area.layerId : DEFAULT_NOISE_LAYER)));
   const result = {};
   for (const id of used) {
     const layer = byId.get(id);
-    if (layer) result[id] = structuredClone(layer);
+    if (layer && isSafeId(id)) result[id] = structuredClone(layer);
   }
   return result;
 }
@@ -180,6 +207,15 @@ function lineShell(line) {
   shell.extended = {};
   shell.father = -1;
   return shell;
+}
+
+// Minimal line used when a custom copy needs to create an unchecked line.
+function defaultLineShell() {
+  return {
+    Name: 'Line', Texture: 'line.png', Group: 0, bpmfactor: 1, father: -1,
+    rotateWithFather: true, isCover: 1, zOrder: 0, anchor: [0.5, 0.5], isGif: false,
+    eventLayers: [{}], extended: {}, notes: [], numOfNotes: 0,
+  };
 }
 
 function typeDefinition(type) {
@@ -205,8 +241,10 @@ function globalInSpan(chart, low, high) {
   const globalEvents = [];
   const globalTypes = {};
   for (const [typeId, type] of Object.entries(chart.globalEvents?.types ?? {})) {
+    if (!isSafeId(typeId)) continue;
     let used = false;
     for (const [columnId, column] of Object.entries(type.columns ?? {})) {
+      if (!isSafeId(columnId)) continue;
       for (const event of column.events ?? []) {
         if (!event || !overlay(safeBeatValue(event.startTime), safeBeatValue(event.endTime), low, high)) continue;
         globalEvents.push({ typeId, columnId, event: structuredClone(event) });
@@ -326,20 +364,26 @@ function collectSync(api, session, chart, data, config) {
   if (!line) return '当前没有可复制的判定线';
   const notesSelected = hasNotes(session);
   const eventsSelected = hasEvents(session);
+  const selectedNotes = notesSelected ? selectedNoteEntries(session) : [];
+  const selectedEvents = eventsSelected ? selectedEventEntries(session) : [];
   let span = null;
-  if (notesSelected) span = spanOf(selectedNoteEntries(session), entry => noteSpan(entry)[0], entry => noteSpan(entry)[1]);
-  if (!span && eventsSelected) span = spanOf(selectedEventEntries(session), entry => eventSpan(entry)[0], entry => eventSpan(entry)[1]);
+  if (selectedNotes.length) span = spanOf(selectedNotes, entry => noteSpan(entry)[0], entry => noteSpan(entry)[1]);
+  if (!span && selectedEvents.length) span = spanOf(selectedEvents, entry => eventSpan(entry)[0], entry => eventSpan(entry)[1]);
   if (!span) return '同步模式需要先选择音符或事件以确定时间范围';
-  data.notes = notesInSpan(chart, span[0], span[1], lineIndex);
+  // Keep explicitly selected items even when they sit exactly on the span end,
+  // which is excluded by the half-open range.
+  data.notes = unionByKey(selectedNotes, notesInSpan(chart, span[0], span[1], lineIndex), noteKey);
+  const spanEvents = [];
   if (config.syncLayers) {
     for (let layer = 0; layer < (line.eventLayers ?? []).length; layer++) {
-      data.events.push(...layerEventsInSpan(line, lineIndex, layer, span[0], span[1]));
+      spanEvents.push(...layerEventsInSpan(line, lineIndex, layer, span[0], span[1]));
     }
-    data.events.push(...extendedEventsInSpan(line, lineIndex, span[0], span[1]));
+    spanEvents.push(...extendedEventsInSpan(line, lineIndex, span[0], span[1]));
   } else {
     const layer = Number.isInteger(session.eventLayer) ? session.eventLayer : 0;
-    data.events.push(...layerEventsInSpan(line, lineIndex, layer, span[0], span[1]));
+    spanEvents.push(...layerEventsInSpan(line, lineIndex, layer, span[0], span[1]));
   }
+  data.events = unionByKey(selectedEvents, spanEvents, eventKey);
   data.lineIndex = lineIndex;
   return null;
 }
@@ -453,7 +497,9 @@ function collectCustom(chart, data, config, range) {
     }
   }
   data.lineCount = chart.judgeLineList?.length ?? 0;
-  data.lineShells = (chart.judgeLineList ?? []).map(lineShell);
+  const selectedLines = new Set(indices);
+  data.lineShells = (chart.judgeLineList ?? []).map((line, index) =>
+    selectedLines.has(index) ? lineShell(line) : defaultLineShell());
   if (!any) return '该区间内没有勾选的可用内容';
   return null;
 }

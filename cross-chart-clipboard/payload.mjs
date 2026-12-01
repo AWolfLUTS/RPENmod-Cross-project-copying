@@ -8,6 +8,9 @@ export const SCHEMA = 4;
 // driving unbounded loops / allocations on the UI thread.
 export const MAX_EVENT_LAYERS = 64;
 export const MAX_LINES = 16384;
+export const MAX_ABS_BEAT = 1e7;
+export const MAX_ABS_POSITION = 1e6;
+export const MAX_ITEMS = 500000;
 export const DANGEROUS_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 
 // Six copy modes.
@@ -76,15 +79,37 @@ export function validatePayload(payload) {
   if (!payload || payload.magic !== MAGIC) return { ok: false, error: '片段标识无效' };
   if (payload.schema !== SCHEMA) return { ok: false, error: '片段版本不兼容' };
   if (!Array.isArray(payload.notes) || !Array.isArray(payload.events)) return { ok: false, error: '片段结构无效' };
-  if (!Number.isFinite(payload.anchorBeat)) return { ok: false, error: '片段缺少锚点' };
+  if (!isBeatNumber(payload.anchorBeat)) return { ok: false, error: '片段缺少锚点或锚点越界' };
 
-  const isEvent = event => Boolean(event) && isBeat(event.startTime) && isBeat(event.endTime);
+  const isEvent = isValidEvent;
+  const isNote = isValidNote;
   const isLineIndex = value => Number.isInteger(value) && value >= 0 && value < MAX_LINES;
   const isLayer = value => Number.isInteger(value) && value >= 0 && value < MAX_EVENT_LAYERS;
   const isSafeKey = key => typeof key === 'string' && key.length > 0 && key.length <= 128 && !DANGEROUS_KEYS.has(key);
+  const optionalArray = value => value === undefined || value === null || Array.isArray(value);
+
+  if (!optionalArray(payload.noise)) return { ok: false, error: '噪域列表格式无效' };
+  if (!optionalArray(payload.noiseEvents)) return { ok: false, error: '噪域事件列表格式无效' };
+  if (!optionalArray(payload.globalEvents)) return { ok: false, error: '全局事件列表格式无效' };
+  if (!optionalArray(payload.lineShells)) return { ok: false, error: '判定线列表格式无效' };
+  if (payload.lineProperties !== undefined && payload.lineProperties !== null
+    && (typeof payload.lineProperties !== 'object' || Array.isArray(payload.lineProperties))) {
+    return { ok: false, error: '整线数据格式无效' };
+  }
+  if (payload.globalTypes !== undefined && payload.globalTypes !== null
+    && (typeof payload.globalTypes !== 'object' || Array.isArray(payload.globalTypes))) {
+    return { ok: false, error: '全局事件类型格式无效' };
+  }
+  if (payload.customSelection !== undefined && payload.customSelection !== null
+    && (typeof payload.customSelection !== 'object' || Array.isArray(payload.customSelection))) {
+    return { ok: false, error: '自定义勾选格式无效' };
+  }
+  const itemCount = payload.notes.length + payload.events.length
+    + (payload.noise?.length ?? 0) + (payload.globalEvents?.length ?? 0) + (payload.noiseEvents?.length ?? 0);
+  if (itemCount > MAX_ITEMS) return { ok: false, error: '片段内容过大' };
 
   for (const entry of payload.notes) {
-    if (!entry || !entry.note || !isEvent(entry.note)) return { ok: false, error: '音符拍数无效' };
+    if (!entry || !entry.note || !isNote(entry.note)) return { ok: false, error: '音符数据无效（拍数或横坐标）' };
     if (entry.line !== undefined && !isLineIndex(entry.line)) return { ok: false, error: '音符线号无效' };
   }
   for (const entry of payload.events) {
@@ -95,11 +120,24 @@ export function validatePayload(payload) {
   }
   for (const area of payload.noise ?? []) {
     if (!validNoiseArea(area)) return { ok: false, error: '噪域拍数无效' };
+    if (area.layerId !== undefined && !isSafeKey(area.layerId)) return { ok: false, error: '噪域层标识无效' };
   }
   for (const group of payload.noiseEvents ?? []) {
     if (!group || typeof group !== 'object') return { ok: false, error: '噪域事件结构无效' };
+    if (group.layerId !== undefined && !isSafeKey(group.layerId)) return { ok: false, error: '噪域事件层标识无效' };
+    if (group.name !== undefined && typeof group.name !== 'string') return { ok: false, error: '噪域事件名称无效' };
+    if (group.bottomLeft !== undefined && !validPoint(group.bottomLeft)) return { ok: false, error: '噪域事件坐标无效' };
+    if (group.topRight !== undefined && !validPoint(group.topRight)) return { ok: false, error: '噪域事件坐标无效' };
     for (const list of Object.values(group.events ?? {})) {
       if (!Array.isArray(list) || !list.every(isEvent)) return { ok: false, error: '噪域事件拍数无效' };
+    }
+  }
+  if (payload.noiseLayers !== undefined && payload.noiseLayers !== null) {
+    if (typeof payload.noiseLayers !== 'object' || Array.isArray(payload.noiseLayers)) {
+      return { ok: false, error: '噪域层列表格式无效' };
+    }
+    for (const key of Object.keys(payload.noiseLayers)) {
+      if (!isSafeKey(key)) return { ok: false, error: '噪域层标识无效' };
     }
   }
   for (const entry of payload.globalEvents ?? []) {
@@ -127,6 +165,9 @@ export function validatePayload(payload) {
     if (!Number.isFinite(payload.range[0]) || !Number.isFinite(payload.range[1]) || payload.range[1] < payload.range[0]) {
       return { ok: false, error: '区间无效' };
     }
+    if (!isBeatNumber(payload.range[0]) || !isBeatNumber(payload.range[1])) {
+      return { ok: false, error: '区间越界' };
+    }
   }
   if (payload.customSelection !== undefined && payload.customSelection !== null) {
     if (typeof payload.customSelection !== 'object') return { ok: false, error: '自定义勾选无效' };
@@ -138,39 +179,65 @@ export function validatePayload(payload) {
 }
 
 function isBeat(value) {
-  return Number.isFinite(safeBeatValue(value));
+  const beat = safeBeatValue(value);
+  return Number.isFinite(beat) && Math.abs(beat) <= MAX_ABS_BEAT;
+}
+
+function isBeatNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_ABS_BEAT;
+}
+
+function isValidEvent(event) {
+  return Boolean(event) && isBeat(event.startTime) && isBeat(event.endTime);
+}
+
+function isValidNote(note) {
+  if (!note || !isBeat(note.startTime) || !isBeat(note.endTime)) return false;
+  if (!Number.isFinite(note.positionX) || Math.abs(note.positionX) > MAX_ABS_POSITION) return false;
+  for (const field of ['size', 'alpha', 'speed', 'visibleTime', 'yOffset']) {
+    if (note[field] !== undefined && !Number.isFinite(note[field])) return false;
+  }
+  return true;
 }
 
 function validNoiseArea(area) {
   if (!area || !isBeat(area.appearTime) || !isBeat(area.disappearTime)) return false;
+  if (area.Name !== undefined && typeof area.Name !== 'string') return false;
+  if (area.bottomLeft !== undefined && !validPoint(area.bottomLeft)) return false;
+  if (area.topRight !== undefined && !validPoint(area.topRight)) return false;
   for (const type of NOISE_TRACKS) {
     const list = area[type];
     if (list === undefined) continue;
-    if (!Array.isArray(list) || !list.every(event => Boolean(event) && isBeat(event.startTime) && isBeat(event.endTime))) return false;
+    if (!Array.isArray(list) || !list.every(isValidEvent)) return false;
   }
   return true;
+}
+
+function validPoint(point) {
+  return Boolean(point) && typeof point === 'object'
+    && Number.isFinite(point.x) && Number.isFinite(point.y);
 }
 
 function validLineProperties(line) {
   if (!line || typeof line !== 'object') return false;
   if (!Array.isArray(line.notes)) return false;
-  if (!line.notes.every(event => Boolean(event) && isBeat(event.startTime) && isBeat(event.endTime))) return false;
+  if (!line.notes.every(isValidNote)) return false;
   if (!Array.isArray(line.eventLayers) || line.eventLayers.length > MAX_EVENT_LAYERS) return false;
   for (const bucket of line.eventLayers) {
     if (!bucket || typeof bucket !== 'object') return false;
     for (const list of Object.values(bucket)) {
-      if (!Array.isArray(list) || !list.every(event => Boolean(event) && isBeat(event.startTime) && isBeat(event.endTime))) return false;
+      if (!Array.isArray(list) || !list.every(isValidEvent)) return false;
     }
   }
   for (const list of Object.values(line.extended ?? {})) {
-    if (!Array.isArray(list) || !list.every(event => Boolean(event) && isBeat(event.startTime) && isBeat(event.endTime))) return false;
+    if (!Array.isArray(list) || !list.every(isValidEvent)) return false;
   }
   return true;
 }
 
 function validLineShell(shell) {
   if (!shell || typeof shell !== 'object') return false;
-  if (shell.notes !== undefined && (!Array.isArray(shell.notes) || !shell.notes.every(event => Boolean(event) && isBeat(event.startTime) && isBeat(event.endTime)))) return false;
+  if (shell.notes !== undefined && (!Array.isArray(shell.notes) || !shell.notes.every(isValidNote))) return false;
   if (shell.eventLayers !== undefined && (!Array.isArray(shell.eventLayers) || shell.eventLayers.length > MAX_EVENT_LAYERS)) return false;
   return true;
 }

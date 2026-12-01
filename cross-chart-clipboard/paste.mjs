@@ -77,11 +77,14 @@ function ensureNoiseLayers(chart, areas, definitions) {
   const mapping = new Map();
   let changed = false;
   for (const area of areas) {
-    const sourceId = area.layerId ?? DEFAULT_NOISE_LAYER;
+    const rawId = area.layerId;
+    const sourceId = typeof rawId === 'string' && rawId.length > 0 && !DANGEROUS_KEYS.has(rawId)
+      ? rawId
+      : DEFAULT_NOISE_LAYER;
     if (mapping.has(sourceId)) continue;
     if (byId.has(sourceId)) { mapping.set(sourceId, sourceId); continue; }
-    const definition = definitions?.[sourceId];
-    const name = definition?.name ?? sourceId;
+    const definition = definitions && own(definitions, sourceId) ? definitions[sourceId] : null;
+    const name = definition && typeof definition.name === 'string' ? definition.name : sourceId;
     const sameName = byName.get(name);
     if (sameName) { mapping.set(sourceId, sameName.id); continue; }
     const id = 'cross-' + Date.now().toString(36) + '-' + layers.length;
@@ -93,7 +96,11 @@ function ensureNoiseLayers(chart, areas, definitions) {
     changed = true;
   }
   for (const area of areas) {
-    const target = mapping.get(area.layerId ?? DEFAULT_NOISE_LAYER);
+    const rawId = area.layerId;
+    const sourceId = typeof rawId === 'string' && rawId.length > 0 && !DANGEROUS_KEYS.has(rawId)
+      ? rawId
+      : DEFAULT_NOISE_LAYER;
+    const target = mapping.get(sourceId);
     if (target) area.layerId = target;
   }
   return changed ? { ...chart, noiseAreaLayers: layers } : chart;
@@ -153,8 +160,10 @@ function createNoiseAreaShell(group, delta) {
   const start = span ? span[0] : 0;
   const end = span ? span[1] : start;
   return {
-    Name: group.name || '',
-    layerId: typeof group.layerId === 'string' ? group.layerId : DEFAULT_NOISE_LAYER,
+    Name: typeof group.name === 'string' ? group.name : '',
+    layerId: typeof group.layerId === 'string' && group.layerId.length > 0 && !DANGEROUS_KEYS.has(group.layerId)
+      ? group.layerId
+      : DEFAULT_NOISE_LAYER,
     bottomLeft: structuredClone(group.bottomLeft ?? { x: -250, y: -150 }),
     topRight: structuredClone(group.topRight ?? { x: 250, y: 150 }),
     appearTime: fromNumber(start + delta),
@@ -165,24 +174,30 @@ function createNoiseAreaShell(group, delta) {
   };
 }
 
+function noiseEventKey(event) {
+  return safeBeatValue(event.startTime) + ':' + safeBeatValue(event.endTime);
+}
+
 function mergeNoiseEventsInto(area, group, delta) {
   let appended = 0;
   for (const type of NOISE_TRACKS) {
     const incoming = group.events?.[type];
     if (!Array.isArray(incoming) || !incoming.length) continue;
-    const shifted = incoming.map(event => shiftItem(event, delta));
-    const merged = [...(area[type] ?? []), ...shifted].sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
-    const kept = [];
-    let previousEnd = -Infinity;
-    for (const event of merged) {
-      const start = safeBeatValue(event.startTime);
-      const end = safeBeatValue(event.endTime);
+    const existing = Array.isArray(area[type]) ? area[type] : [];
+    const seen = new Set(existing.map(noiseEventKey));
+    const kept = [...existing];
+    for (const event of incoming) {
+      const shifted = shiftItem(event, delta);
+      const start = safeBeatValue(shifted.startTime);
+      const end = safeBeatValue(shifted.endTime);
       if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
-      if (start < previousEnd - 1e-9) continue;
-      kept.push(event);
-      previousEnd = end;
-      if (shifted.includes(event)) appended += 1;
+      const key = start + ':' + end;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      kept.push(shifted);
+      appended += 1;
     }
+    kept.sort((left, right) => safeBeatValue(left.startTime) - safeBeatValue(right.startTime));
     area[type] = kept;
   }
   return appended;

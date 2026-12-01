@@ -3,8 +3,13 @@
 // so we (a) populate the noise editor's own clipboard for its native ghost and
 // (b) draw a translucent time-band overlay on the timeline.
 import { safeBeatValue } from './beat.mjs';
-import { NOISE_TRACKS } from './payload.mjs';
+import { MAX_ABS_BEAT, NOISE_TRACKS } from './payload.mjs';
 import { pointerBeat } from './navigate.mjs';
+
+function beatInRange(beat) {
+  const value = safeBeatValue(beat);
+  return Number.isFinite(value) && Math.abs(value) <= MAX_ABS_BEAT;
+}
 
 let backup = null;
 let noisePayload = null;
@@ -43,7 +48,7 @@ function groupSpan(group) {
 function fillNoiseClipboard(api, payload) {
   const editor = api.editor.noiseEditor;
   const areas = (payload.noise ?? []).filter(area =>
-    Number.isFinite(safeBeatValue(area?.appearTime)) && Number.isFinite(safeBeatValue(area?.disappearTime)));
+    beatInRange(area?.appearTime) && beatInRange(area?.disappearTime));
   if (!editor || !areas.length) return;
   try {
     if (noiseClipboardBackup === undefined) {
@@ -145,11 +150,12 @@ export function fill(api, payload) {
   if (!backup || backup.session !== session) backup = { session, fields: snapshot(session) };
   // Defensive filter: never hand invalid beats to the native preview painter.
   const notes = (payload.notes ?? []).filter(entry => entry?.note
-    && Number.isFinite(safeBeatValue(entry.note.startTime))
-    && Number.isFinite(safeBeatValue(entry.note.endTime)));
+    && beatInRange(entry.note.startTime)
+    && beatInRange(entry.note.endTime)
+    && Number.isFinite(entry.note.positionX));
   const events = (payload.events ?? []).filter(entry => entry?.event
-    && Number.isFinite(safeBeatValue(entry.event.startTime))
-    && Number.isFinite(safeBeatValue(entry.event.endTime)));
+    && beatInRange(entry.event.startTime)
+    && beatInRange(entry.event.endTime));
   session.clipboard = notes.map(entry => structuredClone(entry.note));
   session.clipboardNoteLines = notes.map(entry => (Number.isInteger(entry.line) ? entry.line : session.lineIndex));
   session.eventClipboard = events.map(entry => ({ type: entry.type, event: structuredClone(entry.event) }));

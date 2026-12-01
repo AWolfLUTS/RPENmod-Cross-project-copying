@@ -31,13 +31,18 @@ function formatShortcut(value) {
 }
 
 function statText(stats) {
-  if (!stats) return '';
+  const source = stats && typeof stats === 'object' ? stats : {};
+  const count = key => {
+    let value = 0;
+    try { value = Number(source[key]); } catch { value = 0; }
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  };
   const parts = [];
-  if (stats.notes) parts.push(stats.notes + ' 音符');
-  if (stats.events) parts.push(stats.events + ' 事件');
-  if (stats.noise) parts.push(stats.noise + ' 噪域');
-  if (stats.noiseEvents) parts.push(stats.noiseEvents + ' 噪域事件');
-  if (stats.globalEvents) parts.push(stats.globalEvents + ' 全局事件');
+  if (count('notes')) parts.push(count('notes') + ' 音符');
+  if (count('events')) parts.push(count('events') + ' 事件');
+  if (count('noise')) parts.push(count('noise') + ' 噪域');
+  if (count('noiseEvents')) parts.push(count('noiseEvents') + ' 噪域事件');
+  if (count('globalEvents')) parts.push(count('globalEvents') + ' 全局事件');
   return parts.join(' · ') || '空';
 }
 
@@ -262,12 +267,18 @@ export function createPanel(api, getState, callbacks = {}) {
         keyEvent.stopPropagation();
         cleanup();
         if (key === 'Backspace') {
-          Promise.resolve(api.settings?.set?.(settingKey, '')).then(sync).catch(() => { badge.textContent = previous; });
+          Promise.resolve(api.settings?.set?.(settingKey, '')).then(sync).catch(() => {
+            badge.textContent = previous;
+            try { api.notify?.('无法设置该快捷键', 'warning'); } catch { /* ignore */ }
+          });
           return;
         }
         const value = fromKeyEvent(keyEvent);
         if (!value) { badge.textContent = previous; return; }
-        Promise.resolve(api.settings?.set?.(settingKey, value)).then(sync).catch(() => { badge.textContent = previous; });
+        Promise.resolve(api.settings?.set?.(settingKey, value)).then(sync).catch(() => {
+          badge.textContent = previous;
+          try { api.notify?.('无法设置该快捷键', 'warning'); } catch { /* ignore */ }
+        });
       };
       window.addEventListener('keydown', onKey, true);
       cancelRecording = () => { cleanup(); badge.textContent = previous; };
@@ -275,33 +286,60 @@ export function createPanel(api, getState, callbacks = {}) {
     return { node: badge, sync };
   }
 
+  const NAMED_CODES = {
+    Backquote: 'TILDE', Minus: 'MINUS', Equal: 'EQUAL',
+    BracketLeft: 'LEFTBRACKET', BracketRight: 'RIGHTBRACKET', Backslash: 'BACKSLASH',
+    Semicolon: 'SEMICOLON', Quote: 'QUOTE', Comma: 'COMMA', Period: 'PERIOD', Slash: 'SLASH',
+    Space: 'SPACE', Enter: 'ENTER', Escape: 'ESCAPE', Backspace: 'BACKSPACE', Tab: 'TAB',
+    Delete: 'DELETE', Insert: 'INSERT', Home: 'HOME', End: 'END', PageUp: 'PAGEUP', PageDown: 'PAGEDOWN',
+    ArrowLeft: 'LEFTARROW', ArrowRight: 'RIGHTARROW', ArrowUp: 'UPARROW', ArrowDown: 'DOWNARROW',
+  };
+  const KEY_ALIASES = {
+    '[': 'LEFTBRACKET', ']': 'RIGHTBRACKET', '-': 'MINUS', ',': 'COMMA', '.': 'PERIOD',
+    '/': 'SLASH', '\\': 'BACKSLASH', ';': 'SEMICOLON', "'": 'QUOTE', '`': 'TILDE', '=': 'EQUAL',
+  };
+
+  function keyFromEvent(event) {
+    const code = String(event.code || '');
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+    if (/^Numpad[0-9]$/.test(code)) return code.slice(6);
+    if (/^F([1-9]|1[0-2])$/.test(code)) return code;
+    if (NAMED_CODES[code]) return NAMED_CODES[code];
+    const key = String(event.key || '');
+    if (key.length === 1 && key !== ' ') return KEY_ALIASES[key] ?? key.toUpperCase();
+    return key.toUpperCase();
+  }
+
   function fromKeyEvent(event) {
     const parts = [];
     if (event.ctrlKey || event.metaKey) parts.push('CTRL');
     if (event.altKey) parts.push('ALT');
     if (event.shiftKey) parts.push('SHIFT');
-    const map = { ' ': 'SPACE', ARROWLEFT: 'LEFTARROW', ARROWRIGHT: 'RIGHTARROW', ARROWUP: 'UPARROW', ARROWDOWN: 'DOWNARROW', '\\': 'BACKSLASH' };
-    let key = String(event.key || '').toUpperCase();
-    key = map[key] || key;
-    if (!key || ['CONTROL', 'SHIFT', 'ALT', 'META'].includes(key)) return '';
+    const key = keyFromEvent(event);
+    if (!key || ['CONTROL', 'SHIFT', 'ALT', 'META', 'OS'].includes(key)) return '';
     parts.push(key);
     return parts.join('&');
   }
 
   // ── body ───────────────────────────────────────────────────────────
-  function rangeRow(config) {
+  function rangeRow(config, showFull = true) {
     const start = el('input', { class: 'ccc-input ccc-input-range', type: 'text', value: config.rangeStart, placeholder: '如 3:3/8' });
     const end = el('input', { class: 'ccc-input ccc-input-range', type: 'text', value: config.rangeEnd, placeholder: '如 8:0/1' });
     start.addEventListener('change', () => callbacks.setRange?.('start', start.value));
     end.addEventListener('change', () => callbacks.setRange?.('end', end.value));
-    return el('div', { class: 'ccc-field-stack' },
+    const parts = [
       el('div', { class: 'ccc-range-row' },
         el('span', { class: 'ccc-range-label', text: '开头' }), start,
         el('button', { class: 'ccc-btn ccc-btn-small', type: 'button', text: '读取起点', title: '用当前选中音符的开始拍填入开头拍。', onclick: () => callbacks.readSelection?.('start') })),
       el('div', { class: 'ccc-range-row' },
         el('span', { class: 'ccc-range-label', text: '结束' }), end,
         el('button', { class: 'ccc-btn ccc-btn-small', type: 'button', text: '读取终点', title: '用当前选中音符的结束拍填入结束拍。', onclick: () => callbacks.readSelection?.('end') })),
-      el('button', { class: 'ccc-btn ccc-btn-wide', type: 'button', text: '复制整谱面全部数据', title: '忽略区间，把整谱全部数据（含噪域）写入剪贴板，供新项目整谱粘贴。', onclick: () => callbacks.captureFull?.() }));
+    ];
+    if (showFull) {
+      parts.push(el('button', { class: 'ccc-btn ccc-btn-wide', type: 'button', text: '复制整谱面全部数据', title: '忽略区间，把整谱全部数据（含噪域）写入剪贴板，供新项目整谱粘贴。', onclick: () => callbacks.captureFull?.() }));
+    }
+    return el('div', { class: 'ccc-field-stack' }, ...parts);
   }
 
   const HEADER_TITLES = {
@@ -393,7 +431,7 @@ export function createPanel(api, getState, callbacks = {}) {
     if (config.mode === 'custom') {
       return el('div', { class: 'ccc-field-stack' },
         el('span', { text: '区间' }),
-        rangeRow(config),
+        rangeRow(config, false),
         el('p', { class: 'ccc-hint', text: '支持 3:3/8 或小数；「读取起点/终点」用当前选中音符自动填入。' }),
         customGrid(config, lines),
         el('p', { class: 'ccc-hint', text: '只复制勾选的行/列内容；默认全不勾选。' }),
@@ -412,10 +450,12 @@ export function createPanel(api, getState, callbacks = {}) {
     }
     for (const entry of entries) {
       const stats = entry.stats ?? entry.payload?.stats ?? {};
-      const beat = Number.isFinite(entry.payload?.anchorBeat) ? Number(entry.payload.anchorBeat).toFixed(3) : '?';
+      const rawBeat = entry.payload?.anchorBeat;
+      const beat = typeof rawBeat === 'number' && Number.isFinite(rawBeat) ? rawBeat.toFixed(3) : '?';
+      const title = typeof entry.source === 'string' && entry.source ? entry.source : '未命名';
       list.append(el('div', { class: 'ccc-entry' },
         el('div', { class: 'ccc-entry-main' },
-          el('span', { class: 'ccc-entry-title', text: entry.source || '未命名' }),
+          el('span', { class: 'ccc-entry-title', text: title }),
           el('span', { class: 'ccc-entry-sub', text: statText(stats) }),
           el('span', { class: 'ccc-entry-sub', text: '最早节拍 ' + beat }),
           el('span', { class: 'ccc-entry-sub', text: formatTime(entry.created) })),

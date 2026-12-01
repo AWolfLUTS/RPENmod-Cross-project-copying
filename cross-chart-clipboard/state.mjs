@@ -89,7 +89,15 @@ function normalizeHistory(raw, limit) {
     const payload = entry.payload;
     if (!payload || payload.magic !== MAGIC || payload.schema !== SCHEMA) continue;
     seen.add(entry.id);
-    result.push(entry);
+    const stats = sanitizeStats(entry.stats ?? payload.stats);
+    const safePayload = { ...payload, stats, anchorBeat: sanitizeBeat(payload.anchorBeat) };
+    result.push({
+      ...entry,
+      created: typeof entry.created === 'number' && Number.isFinite(entry.created) ? entry.created : Date.now(),
+      source: sanitizeSource(entry.source ?? payload.source?.chartName),
+      stats,
+      payload: safePayload,
+    });
     if (result.length >= limit) break;
   }
   return { schemaVersion: HISTORY_VERSION, entries: result };
@@ -117,19 +125,42 @@ function uid() {
   catch { return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8); }
 }
 
+function sanitizeStats(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const key of ['notes', 'events', 'noise', 'noiseEvents', 'globalEvents', 'lines']) {
+    let value = 0;
+    try { value = Number(source[key]); } catch { value = 0; }
+    out[key] = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  }
+  return out;
+}
+
+function sanitizeSource(value) {
+  if (typeof value === 'string') return value.slice(0, 200) || '未命名';
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '未命名';
+}
+
+function sanitizeBeat(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
 export function pushHistory(state, payload, sourceLabel) {
-  const textValue = JSON.stringify(payload);
+  const stats = sanitizeStats(payload?.stats);
+  const safePayload = { ...payload, stats };
+  const textValue = JSON.stringify(safePayload);
   if (textValue.length > MAX_ENTRY_CHARS) return null;
-  const signature = hashPayload(payload);
+  const signature = hashPayload(safePayload);
   const previous = state.history.entries.find(entry => entry.signature === signature);
   const entry = {
     id: previous?.id ?? uid(),
     signature,
     created: Date.now(),
-    source: sourceLabel || payload?.source?.chartName || '未命名',
-    stats: payload.stats || {},
+    source: sanitizeSource(sourceLabel || payload?.source?.chartName),
+    stats,
     bytes: textValue.length,
-    payload,
+    payload: safePayload,
   };
   const entries = state.history.entries.filter(item => item.id !== entry.id);
   entries.unshift(entry);

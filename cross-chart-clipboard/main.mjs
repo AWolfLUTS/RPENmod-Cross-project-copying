@@ -11,7 +11,7 @@ import { locateAnchor, navigateFor } from './navigate.mjs';
 import { selectedNoteEntries } from './events.mjs';
 import { safeBeatValue, toBeatText } from './beat.mjs';
 import { createPanel } from './panel.mjs';
-import { confirmDialog, linePasteDialog, parseBeatText } from './dialogs.mjs';
+import { confirmDialog, linePasteDialog, parseBeatText, closeAllDialogs, hasOpenDialogs } from './dialogs.mjs';
 import { showTutorial } from './tutorial.mjs';
 
 // Exact copy of RPEN's keyboard.isTextEntry.
@@ -29,16 +29,21 @@ const MODE_LABELS = { default: '默认', sync: '同步', noise: '噪域', line: 
 function modeLabel(mode) { return MODE_LABELS[mode] ?? mode; }
 
 function summarize(payload) {
-  const stats = payload?.stats ?? {};
+  const stats = payload?.stats && typeof payload.stats === 'object' ? payload.stats : {};
+  const count = key => {
+    let value = 0;
+    try { value = Number(stats[key]); } catch { value = 0; }
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  };
   const parts = [];
   if (payload?.mode === 'line') parts.push('整线');
   if (payload?.mode === 'chart') parts.push('整谱' + (Array.isArray(payload.range) ? ' [' + formatBeat(payload.range[0]) + ', ' + formatBeat(payload.range[1]) + ')' : ''));
   if (payload?.mode === 'custom') parts.push('自定义' + (Array.isArray(payload.range) ? ' [' + formatBeat(payload.range[0]) + ', ' + formatBeat(payload.range[1]) + ')' : ''));
-  if (stats.notes) parts.push(stats.notes + ' 音符');
-  if (stats.events) parts.push(stats.events + ' 事件');
-  if (stats.noise) parts.push(stats.noise + ' 噪域');
-  if (stats.noiseEvents) parts.push(stats.noiseEvents + ' 噪域事件');
-  if (stats.globalEvents) parts.push(stats.globalEvents + ' 全局事件');
+  if (count('notes')) parts.push(count('notes') + ' 音符');
+  if (count('events')) parts.push(count('events') + ' 事件');
+  if (count('noise')) parts.push(count('noise') + ' 噪域');
+  if (count('noiseEvents')) parts.push(count('noiseEvents') + ' 噪域事件');
+  if (count('globalEvents')) parts.push(count('globalEvents') + ' 全局事件');
   return parts.join(' · ') || '空';
 }
 
@@ -85,6 +90,7 @@ export async function activate(api) {
   let recordingShortcut = false;
 
   function setEnabled(value) {
+    if (!value) clearPreview(true);
     config.enabled = value;
     persist();
     panel.refresh();
@@ -172,7 +178,11 @@ export async function activate(api) {
     };
   }
 
-  function applyPreview(payload, navigate) {
+  function applyPreview(payload, navigate, record = false) {
+    if (record && payload && !['line', 'chart', 'custom'].includes(payload.mode)) {
+      const entry = pushHistory(state, payload, payload.source?.chartName || '外来片段');
+      if (entry) persist();
+    }
     previewPayload = payload;
     previewSignature = hashPayload(payload);
     if (navigate) {
@@ -182,6 +192,25 @@ export async function activate(api) {
     fillPreview(api, payload);
     rememberInAppHistory();
     panel.refresh();
+  }
+
+  function safeValidate(payload) {
+    try { return validatePayload(payload); }
+    catch { return { ok: false, error: '格式无效' }; }
+  }
+
+  function clearPreview(silent = true) {
+    if (!previewPayload) return;
+    previewPayload = null;
+    previewSignature = null;
+    rememberedSignature = null;
+    try { restorePreview(api); } catch { /* ignore */ }
+    panel.refresh();
+    if (!silent) toast('已取消预览', 'warning');
+  }
+
+  function cancelPreview() {
+    clearPreview(false);
   }
 
   function rememberInAppHistory() {
@@ -236,6 +265,7 @@ export async function activate(api) {
 
   async function captureNow() {
     if (disposed) return;
+    if (hasOpenDialogs()) { toast('请先处理当前窗口', 'warning'); return; }
     if (!config.enabled) { toast('请先打开总开关', 'warning'); return; }
     if (!api.editor.session?.chart) { toast('当前没有打开的谱面', 'warning'); return; }
     const mode = config.mode;
@@ -279,6 +309,9 @@ export async function activate(api) {
     const payload = entry?.payload;
     if (!payload) { toast('该记录没有有效片段', 'warning'); return; }
     if (!config.enabled) { toast('请先打开总开关', 'warning'); return; }
+    if (hasOpenDialogs()) { toast('请先处理当前窗口', 'warning'); return; }
+    const check = safeValidate(payload);
+    if (!check.ok) { toast('片段格式无效：' + check.error, 'warning'); return; }
     syncModeWithPayload(payload);
     applyPreview(payload, true);
     toast('已载入新的数据，请确认粘贴位置', 'success');
@@ -289,6 +322,9 @@ export async function activate(api) {
     const payload = entry?.payload;
     if (!payload) { toast('该记录没有有效片段', 'warning'); return; }
     if (!config.enabled) { toast('请先打开总开关', 'warning'); return; }
+    if (hasOpenDialogs()) { toast('请先处理当前窗口', 'warning'); return; }
+    const check = safeValidate(payload);
+    if (!check.ok) { toast('片段格式无效：' + check.error, 'warning'); return; }
     syncModeWithPayload(payload);
     if (payload.mode === 'line') { await handleLinePaste(payload); return; }
     if (payload.mode === 'chart' || payload.mode === 'custom') { await handleOverwritePaste(payload); return; }
@@ -300,6 +336,7 @@ export async function activate(api) {
 
   async function pasteStep() {
     if (disposed || !config.enabled) return;
+    if (hasOpenDialogs()) { toast('请先处理当前窗口', 'warning'); return; }
     const session = api.editor.session;
     if (!session?.chart) return;
     if (previewPayload && session.clipboardVisible === false) {
@@ -310,10 +347,23 @@ export async function activate(api) {
     let payload = null;
     let reason = '';
     const read = await readText();
+    if (read.text && read.text.length > 16 * 1024 * 1024) {
+      toast('片段过大，已拒绝', 'warning');
+      return;
+    }
     if (read.text) {
-      const decoded = decode(read.text);
-      if (decoded && validatePayload(decoded).ok) payload = decoded;
-      else reason = '系统剪贴板不是跨谱片段';
+      try {
+        const decoded = decode(read.text);
+        if (decoded) {
+          const check = validatePayload(decoded);
+          if (check.ok) payload = decoded;
+          else reason = '片段格式无效：' + check.error;
+        } else {
+          reason = '系统剪贴板不是跨谱片段';
+        }
+      } catch {
+        reason = '片段格式无效或已损坏';
+      }
     } else {
       reason = read.error === 'permission' ? '读取系统剪贴板被拒绝' : '系统剪贴板为空';
     }
@@ -325,7 +375,7 @@ export async function activate(api) {
         return;
       }
       const entry = state.history.entries[0];
-      if (entry?.payload && validatePayload(entry.payload).ok) {
+      if (entry?.payload && safeValidate(entry.payload).ok) {
         payload = entry.payload;
         toast(reason + '，已改用历史传入最近一条', 'warning');
       } else {
@@ -341,7 +391,7 @@ export async function activate(api) {
     syncModeWithPayload(payload);
     if (payload.mode === 'line') { await handleLinePaste(payload); return; }
     if (payload.mode === 'chart' || payload.mode === 'custom') { await handleOverwritePaste(payload); return; }
-    applyPreview(payload, true);
+    applyPreview(payload, true, true);
     toast('已载入新的数据，请确认粘贴位置', 'success');
   }
 
@@ -368,8 +418,8 @@ export async function activate(api) {
       cancelTitle: '不修改谱面。',
     });
     if (!confirmed) { toast('已取消粘贴', 'warning'); return; }
-    await commitLoaded(payload, target);
-    await releaseTransient(encode(payload));
+    const committed = await commitLoaded(payload, target);
+    if (committed) await releaseTransient(encode(payload));
   }
 
   async function handleOverwritePaste(payload) {
@@ -390,8 +440,8 @@ export async function activate(api) {
       cancelTitle: '不修改谱面。',
     });
     if (!confirmed) { toast('已取消粘贴', 'warning'); return; }
-    await commitLoaded(payload);
-    await releaseTransient(encode(payload));
+    const committed = await commitLoaded(payload);
+    if (committed) await releaseTransient(encode(payload));
   }
 
   async function releaseTransient(expected) {
@@ -412,7 +462,7 @@ export async function activate(api) {
   async function commitLoaded(payload, target) {
     try {
       const result = commitPayload(api, payload, target);
-      if (result?.error) { toast(result.error, 'warning'); return; }
+      if (result?.error) { toast(result.error, 'warning'); return false; }
       const counts = result.counts ?? {};
       const parts = [(counts.notes ?? 0) + ' 音符'];
       if (counts.events) parts.push(counts.events + ' 事件');
@@ -423,9 +473,11 @@ export async function activate(api) {
       if (counts.skippedInvalid) log('跳过非法层/线数据：' + counts.skippedInvalid);
       toast('已粘贴：' + parts.join(' / '), 'success');
       panel.refresh();
+      return true;
     } catch (error) {
       log('粘贴失败', error);
       toast('粘贴失败：' + (error?.message ?? error), 'error');
+      return false;
     }
   }
 
@@ -457,9 +509,9 @@ export async function activate(api) {
     if (!config.enabled) { toast('请先打开总开关', 'warning'); return; }
     const session = api.editor.session;
     if (!session?.chart) { toast('当前没有打开的谱面', 'warning'); return; }
-    if (config.mode !== 'chart' && config.mode !== 'custom') { toast('仅整谱 / 自定义模式支持整谱复制', 'warning'); return; }
+    if (config.mode !== 'chart') { toast('仅整谱模式支持整谱复制', 'warning'); return; }
     try {
-      const result = capturePayload(api, config, { chartId, range: [0, chartSpanEnd(session.chart)] });
+      const result = capturePayload(api, config, { chartId, range: [0, chartSpanEnd(session.chart) + 1 / 19200] });
       if (result?.error) { toast('复制失败：' + result.error, 'warning'); return; }
       const payload = result.payload;
       const written = await writeClipboard(encode(payload));
@@ -516,6 +568,15 @@ export async function activate(api) {
     // While the panel records a shortcut, let the badge's own listener see the
     // event (prevent the browser default, but do not stop propagation).
     if (recordingShortcut) { event.preventDefault?.(); return; }
+    if (String(event.key ?? '').toLowerCase() === 'escape') {
+      if (previewPayload && config.enabled && !isTextEntry(event.target)
+        && !hasOpenDialogs() && !document.querySelector('dialog[open]')
+        && !document.querySelector('.ccc-tutorial-overlay')) {
+        payload.handled = true;
+        queueMicrotask(cancelPreview);
+      }
+      return;
+    }
     if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
     if (isTextEntry(event.target)) return;
     if (!config.enabled) return;
@@ -554,6 +615,7 @@ export async function activate(api) {
 
   return () => {
     disposed = true;
+    try { closeAllDialogs(); } catch { /* ignore */ }
     try { restorePreview(api); } catch { /* ignore */ }
     for (let index = disposers.length - 1; index >= 0; index--) {
       try { disposers[index]?.(); } catch { /* ignore */ }

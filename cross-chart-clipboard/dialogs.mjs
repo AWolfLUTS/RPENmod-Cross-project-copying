@@ -15,13 +15,29 @@ export function parseBeatText(text) {
   return Number.isFinite(number) ? number : null;
 }
 
+const activeDialogs = new Set();
+
+export function hasOpenDialogs() {
+  return activeDialogs.size > 0;
+}
+
+export function closeAllDialogs() {
+  for (const close of [...activeDialogs]) close();
+}
+
 function open(api, overlay, onKey) {
   api.mount(overlay);
   if (onKey) document.addEventListener('keydown', onKey, true);
-  return () => {
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
     try { overlay.remove(); } catch { /* ignore */ }
     if (onKey) document.removeEventListener('keydown', onKey, true);
+    activeDialogs.delete(close);
   };
+  activeDialogs.add(close);
+  return close;
 }
 
 export function confirmDialog(api, { title, message, confirmText = '确定', cancelText = '取消', danger = false, confirmTitle, cancelTitle } = {}) {
