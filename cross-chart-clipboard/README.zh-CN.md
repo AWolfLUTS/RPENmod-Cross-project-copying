@@ -1,6 +1,6 @@
 # 跨谱面剪贴板（Cross Chart Clipboard）
 
-RPEN 模组 · API 1 · 版本 `1.1.0`
+RPEN 模组 · API 1 · 版本 `1.1.1`
 
 在**多个谱面 / 多个编辑器实例**之间搬运音符、判定线事件、噪域与全局事件。打开总开关即接管 `Ctrl+C / Ctrl+V`，关闭则完全还原原生。
 
@@ -59,4 +59,4 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 python scripts/build.py
 ```
 
-产物：`dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.0.rpenmod` 与同名 `.zip`。
+产物：`dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.rpenmod` 与同名 `.zip`。

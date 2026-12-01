@@ -50,7 +50,7 @@ def sync_readme(path, version, top):
     except FileNotFoundError:
         return False
     before = text
-    text = re.sub(r'v\d+\.\d+\.\d+', 'v' + version, text)
+    text = re.sub(r'v\d+\.\d+\.\d+(?:\.\d+)*', 'v' + version, text)
     if top:
         text = re.sub(r'版本 \*\*[^*]+\*\*', '版本 **' + version + '**', text)
     else:

@@ -2,7 +2,7 @@
 
 ![跨谱面剪贴板封面](preview/cover-16x9.png)
 
-RPEN（Re:PhiEdit Next）模组 · API 1 · 版本 **1.1.0**
+RPEN（Re:PhiEdit Next）模组 · API 1 · 版本 **1.1.1**
 
 模组作用：在多个谱面 / 多个编辑器实例之间搬运**音符、判定线事件、噪域与全局事件**。打开总开关即接管 `Ctrl+C` / `Ctrl+V`，提供默认、同步、噪域、整线、整谱、自定义六种复制模式，支持历史传入、噪域层随行与新手教程；关闭总开关即完全还原原生复制粘贴。
 
@@ -14,8 +14,8 @@ RPEN（Re:PhiEdit Next）模组 · API 1 · 版本 **1.1.0**
 
 直接下载最新打包文件（从 `dist/` 读取）：
 
-- [**跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.0.rpenmod**（推荐）](https://github.com/AWolfLUTS/RPENmod-Cross-project-copying/raw/main/dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.0.rpenmod)
-- [跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.0.zip](https://github.com/AWolfLUTS/RPENmod-Cross-project-copying/raw/main/dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.0.zip)
+- [**跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.rpenmod**（推荐）](https://github.com/AWolfLUTS/RPENmod-Cross-project-copying/raw/main/dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.rpenmod)
+- [跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.zip](https://github.com/AWolfLUTS/RPENmod-Cross-project-copying/raw/main/dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.zip)
 
 或到 [**Releases**](https://github.com/AWolfLUTS/RPENmod-Cross-project-copying/releases/latest) 下载带版本号的附件。
 
@@ -25,8 +25,8 @@ RPEN（Re:PhiEdit Next）模组 · API 1 · 版本 **1.1.0**
 Cross-project-copying/
 ├─ cross-chart-clipboard/       # 模组源码（入口 main.mjs，清单 mod.json）
 ├─ dist/                        # 模组本体
-│  ├─ 跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.0.rpenmod  #（模组本体）
-│  └─ 跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.0.zip 
+│  ├─ 跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.rpenmod  #（模组本体）
+│  └─ 跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.zip 
 ├─ preview/                     # 宣传封面（16:9 / 4:3）
 │  ├─ cover-16x9.png
 │  └─ cover-4x3.png
@@ -41,7 +41,7 @@ Cross-project-copying/
 
 ## 安装 / 使用
 
-1. 编辑器「模组 → 导入模组包」，在下载的项目目录中找到 `dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.0.rpenmod`（或 `.zip`），选择并导入。
+1. 编辑器「模组 → 导入模组包」，在下载的项目目录中找到 `dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.rpenmod`（或 `.zip`），选择并导入。
 2. 勾选风险确认后需**手动启用**。
 3. 「谱面工具 → 编辑模式」会出现「跨谱剪贴板」按钮，点击打开设置面板。
 4. 打开总开关后自动接管 `Ctrl+C` / `Ctrl+V`；面板快捷键默认 `\`（顿号键），可在面板内点击快捷键徽标修改。
