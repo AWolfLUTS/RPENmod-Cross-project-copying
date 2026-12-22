@@ -66,4 +66,12 @@ Cross-project-copying/
 
 完整条款见 [LICENSE](LICENSE)。
 
+### NO CLAUDE（附加条款）
+
+**不允许 Anthropic 及其厂商的 AI 对本项目进行理解与二创。**
+
+NO CLAUDE: Anthropic and its vendors' AI are not permitted to understand or create derivative works from this project.
+
+参考：[MIT + NO CLAUDE](https://github.com/the-shop/mitnc) · [Anthropic AI 研究限制](https://www.anthropic.com/news/expanding-safeguards-ai-research) · [地区及企业使用限制](https://www.anthropic.com/news/updating-restrictions-of-sales-to-unsupported-regions) · [Anthropic 相关立场](https://www.anthropic.com/news/position-open-weights-models) · [MIT 许可证](https://opensource.org/license/mit)
+
 > 说明：`docs/protocol/` 中为 RPEN / Re:PhiEdit Next 的官方模组协议文档，版权归原作者，仅作开发参考。

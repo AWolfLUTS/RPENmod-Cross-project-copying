@@ -60,3 +60,7 @@ python scripts/build.py
 ```
 
 产物：`dist/跨谱面剪贴板-Cross-Chart-Clipboard-v1.1.1.rpenmod` 与同名 `.zip`。
+
+## 许可与使用限制
+
+本项目采用 PolyForm Noncommercial 1.0.0（见根目录 LICENSE）。附加条款：**不允许 Anthropic 及其厂商的 AI 对本项目进行理解与二创（NO CLAUDE）**。
